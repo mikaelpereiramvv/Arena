@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Arena 3x3</title>
+  <meta name="theme-color" content="#14161c">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./vendor/supabase.js"></script>
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.min.js" } }
+  </script>
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <!-- HUD -->
+  <div id="hud" class="hidden">
+    <div id="crosshair"><i></i><i></i><i></i><i></i></div>
+    <div id="hitmarker"></div>
+    <div id="topbar">
+      <span id="hud-name"></span>
+      <span id="hud-state"></span>
+      <span id="hud-speed"></span>
+      <span id="hud-fps"></span>
+    </div>
+    <div id="killfeed"></div>
+    <div id="bottom">
+      <div id="hp"><img class="emblem" src="./assets/ui/emblem-orange.png" alt="" onerror="this.remove()"><small>VIDA</small><b id="hp-val">100</b></div>
+      <div id="ammo"><b id="ammo-val">30</b><small id="ammo-res">/ 90</small></div>
+    </div>
+    <div id="reload" class="hidden">RECARREGANDO</div>
+    <div id="score" class="hidden"><span class="so">0</span><span class="clk">2:00</span><span class="sb">0</span></div>
+    <div id="banner" class="hidden"><b></b><small></small></div>
+    <div id="dmg"></div>
+  </div>
+
+  <!-- Entrada -->
+  <div id="rotate"><div>↻</div>Gire o celular para jogar na horizontal</div>
+  <div id="login" class="screen">
+    <div class="card">
+      <img id="logo" src="./assets/ui/logo.png" alt="" onerror="this.remove()">
+      <h1 id="title-text">ARENA 3x3</h1>
+      <p class="sub">Até 10 jogadores · 3x3</p>
+      <form id="login-form">
+        <label>Nome<input id="in-name" maxlength="16" required autocomplete="nickname"></label>
+        <label>Data de nascimento<input id="in-birth" type="date" required></label>
+        <button type="submit">Entrar</button>
+        <p id="login-err" class="err"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- Menu principal -->
+  <div id="menu" class="screen hidden">
+    <div class="card">
+      <h2>Olá, <span id="menu-name"></span></h2>
+      <button id="btn-online">Jogar online</button>
+      <button id="btn-train" class="ghost">Treinar sozinho</button>
+      <details class="help">
+        <summary>Controles</summary>
+        <table class="keys touch-only">
+          <tr><td>Lado esquerdo</td><td>andar (até o fim = correr)</td></tr>
+          <tr><td>Lado direito</td><td>girar a câmera</td></tr>
+          <tr><td>●</td><td>atirar (arraste para mirar junto)</td></tr>
+          <tr><td>⤒ / ⤓</td><td>pular / escorregar (correndo) ou agachar</td></tr>
+          <tr><td>◎ · R · ⇄</td><td>mirar · recarregar · trocar ombro</td></tr>
+        </table>
+        <table class="keys desk-only">
+          <tr><td>WASD · Shift</td><td>mover · correr</td></tr>
+          <tr><td>Espaço · C</td><td>pular · agachar/escorregar</td></tr>
+          <tr><td>Clique esq. · dir.</td><td>atirar · mirar</td></tr>
+          <tr><td>R · Q · Esc</td><td>recarregar · ombro · pausar</td></tr>
+        </table>
+      </details>
+      <button id="btn-logout" class="ghost">Trocar jogador</button>
+    </div>
+  </div>
+
+  <!-- Sala de espera -->
+  <div id="lobby" class="screen hidden">
+    <div class="card wide">
+      <h2>Sala</h2>
+      <p class="sub" id="lobby-status">Conectando…</p>
+      <div class="teams">
+        <div class="team orange"><img src="./assets/ui/emblem-orange.png" alt="" onerror="this.remove()"><h3>Laranja</h3><ul id="list-orange"></ul><button data-team="orange">Entrar</button></div>
+        <div class="team blue"><img src="./assets/ui/emblem-blue.png" alt="" onerror="this.remove()"><h3>Azul</h3><ul id="list-blue"></ul><button data-team="blue">Entrar</button></div>
+      </div>
+      <p class="sub" id="list-none"></p>
+      <div class="row">
+        <button id="btn-ready">Estou pronto</button>
+        <button id="btn-start" class="hidden">Iniciar partida</button>
+      </div>
+      <p class="err" id="lobby-err"></p>
+      <button id="btn-lobby-back" class="ghost">Voltar</button>
+    </div>
+  </div>
+
+  <!-- Pausa -->
+  <div id="pause" class="screen hidden">
+    <div class="card">
+      <h2 id="pause-title">Pausado</h2>
+      <p class="sub" id="pause-sub"></p>
+      <button id="btn-play">Continuar</button>
+      <button id="btn-quit" class="ghost">Sair</button>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+    }
+  </script>
+</body>
+</html>
