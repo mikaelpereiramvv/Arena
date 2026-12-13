@@ -9,4 +9,4 @@ export const LOCAL_MODE = !SUPABASE_URL || new URLSearchParams(location.search).
 
 export const ROUNDS_TO_WIN = 5;
 export const MAX_PER_TEAM = 3;
-export const SEND_HZ = 10; // estados por segundo de cada jogador
+export const SEND_HZ = 12; // estados por segundo de cada jogador (6 jogadores x 12 = 72 msg/s, abaixo do limite grátis)

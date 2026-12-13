@@ -94,7 +94,7 @@ export class Match {
     const mates = this.roster.filter((p) => p.team === this.myTeam);
     const idx = Math.max(0, mates.findIndex((p) => p.id === this.net.me.id));
     const s = SPAWNS[this.myTeam][idx % 3];
-    this.player.spawn(s[0], s[1], 0);
+    this.player.spawn(s[0], s[1], 0, s[2] || 0);
     this.player.dead = false;
     this.player.hp = 100;
     this.rig.yaw = this.myTeam === 'orange' ? 0 : Math.PI;
@@ -108,7 +108,7 @@ export class Match {
 
   onHit({ s, v, d, h, r }) {
     if (v !== this.net.me.id || r !== this.round || this.player.dead || this.state !== 'live') return;
-    if (this.team(s) === this.myTeam) return;
+    if (this.team(s) === this.myTeam || this.dead.has(s)) return;  // tiro de quem já morreu não conta
     this.player.hp = Math.max(0, this.player.hp - Math.min(d, 60));
     this.hud.damage();
     if (this.player.hp <= 0) this.net.sendAll('die', { v, k: s, h, r });
@@ -121,7 +121,7 @@ export class Match {
     else this.remotes.setDead(v);
     this.hud.kill(this.name(k), this.name(v), h, this.team(k), this.team(v));
     if (k === this.net.me.id) this.hud.hitmarker(true);
-    this.checkRoundEnd();
+    this.graceT = 0.25;   // espera um pouco: se for troca de tiros, as duas mortes contam (empate)
   }
 
   // só o host decide o fim do round
@@ -184,7 +184,8 @@ export class Match {
       this.hud.clock(this.timer);
       if (host) {
         // quem saiu da sala conta como morto
-        this.checkRoundEnd(this.timer <= 0);
+        if (this.graceT > 0) this.graceT -= dt;
+        else this.checkRoundEnd(this.timer <= 0);
       }
       if (this.player.dead) this.hud.banner('VOCÊ MORREU', 'aguardando o fim do round', '');
     } else if (this.state === 'roundEnd') {
@@ -210,12 +211,12 @@ export class Match {
     // meu estado para os outros
     this.sendT -= dt;
     if (this.sendT <= 0) {
-      this.sendT = 1 / SEND_HZ;
+      this.sendT = Math.max(0, this.sendT + 1 / SEND_HZ);   // ritmo fixo (não acumula atraso)
       const p = this.player;
       this.net.send('st', {
-        id: this.net.me.id,
+        id: this.net.me.id, t: Math.round(performance.now()),
         p: [r2(p.pos.x), r2(p.pos.y), r2(p.pos.z)],
-        y: r2(this.rig.yaw), pi: r2(this.rig.pitch),
+        y: r2(this.rig.yaw), pi: r2(this.rig.aimPitch),
         po: poseCode(p), s: r2(p.hSpeed()), hp: p.hp,
         f: this.shots.length ? this.shots.splice(0) : undefined,
       });

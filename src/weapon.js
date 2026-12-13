@@ -1,19 +1,21 @@
 import * as THREE from 'three';
+import { play } from './audio.js';
 
 export const RIFLE = {
   mag: 30,
   reserve: 90,
-  interval: 0.1,      // 600 tiros/min
+  interval: 0.105,    // ~570 tiros/min
   reload: 1.8,
-  damage: 25,         // corpo: 4 tiros
-  headDamage: 55,     // cabeça: 2 tiros
+  damage: 20,         // corpo: 5 tiros (~0,42 s)
+  headDamage: 40,     // cabeça: 3 tiros (~0,21 s)
   range: 150,
-  spreadBase: 0.004,
+  spreadBase: 0.010,  // sem mirar
+  spreadAim: 0.0025,  // mirando
   spreadMove: 0.0025, // por m/s
   spreadAir: 0.035,
   bloomPerShot: 0.006,
   bloomMax: 0.03,
-  kickPitch: 0.011,
+  kickPitch: 0.008,   // recuo vira um desvio que volta sozinho (camera.js)
   kickYaw: 0.004,
 };
 
@@ -44,15 +46,25 @@ export class Weapon {
     scene.add(this.flashLight);
     this.flashT = 0;
 
-    // rastros
+    // rastros (pool fixo: nada é criado por tiro)
     this.tracers = [];
-    this.tracerMat = new THREE.LineBasicMaterial({ color: 0xffe0a0, transparent: true, opacity: 0.8 });
+    for (let i = 0; i < 14; i++) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xffe0a0, transparent: true, opacity: 0 }));
+      line.frustumCulled = false; line.visible = false;
+      scene.add(line);
+      this.tracers.push({ line, life: 0 });
+    }
+    this.tracerIdx = 0;
 
     // marcas de tiro (pool)
     this.decals = [];
     this.decalMax = 60;
-    this.decalGeo = new THREE.PlaneGeometry(0.09, 0.09);
-    this.decalMat = new THREE.MeshBasicMaterial({ color: 0x1a1a1a, transparent: true, opacity: 0.85, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
+    this.decalGeo = new THREE.PlaneGeometry(0.16, 0.16);
+    const holeTex = new THREE.TextureLoader().load('./assets/fx/bullet-hole.png');
+    holeTex.colorSpace = THREE.SRGBColorSpace;
+    this.decalMat = new THREE.MeshStandardMaterial({ map: holeTex, color: 0xffffff, roughness: 1, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
   }
 
   get spreadInfo() { return this.bloom; }
@@ -69,6 +81,7 @@ export class Weapon {
   startReload() {
     if (this.reloading > 0 || this.ammo === RIFLE.mag || this.reserve === 0) return;
     this.reloading = RIFLE.reload;
+    play('reload', { vol: 0.8 });
   }
 
   // ctx: { input, rig, player, character, solids, targets, camera }
@@ -90,7 +103,7 @@ export class Weapon {
 
     if (input.fire && this.cd <= 0 && this.reloading <= 0) {
       if (this.ammo > 0) { this.shoot(ctx); this.cd = RIFLE.interval; }
-      else { this.startReload(); }
+      else { play('empty'); this.cd = 0.25; this.startReload(); }
     }
 
     // efeitos
@@ -102,11 +115,11 @@ export class Weapon {
       }
       if (this.flashT <= 0) { this.flash.visible = false; this.flashLight.intensity = 0; }
     }
-    for (let i = this.tracers.length - 1; i >= 0; i--) {
-      const t = this.tracers[i];
+    for (const t of this.tracers) {
+      if (t.life <= 0) continue;
       t.life -= dt;
       t.line.material.opacity = Math.max(0, t.life / 0.06) * 0.8;
-      if (t.life <= 0) { this.scene.remove(t.line); t.line.geometry.dispose(); t.line.material.dispose(); this.tracers.splice(i, 1); }
+      if (t.life <= 0) t.line.visible = false;
     }
   }
 
@@ -114,9 +127,8 @@ export class Weapon {
     this.ammo--;
 
     // 1) raio da câmera pelo centro da tela, com dispersão
-    let spread = RIFLE.spreadBase + player.hSpeed() * RIFLE.spreadMove + this.bloom;
+    let spread = RIFLE.spreadBase + (RIFLE.spreadAim - RIFLE.spreadBase) * rig.aimT + player.hSpeed() * RIFLE.spreadMove + this.bloom;
     if (!player.grounded) spread += RIFLE.spreadAir;
-    spread *= 1 - rig.aimT * 0.6;
     rig.forward(_dir);
     const r = Math.sqrt(Math.random()) * spread, a = Math.random() * Math.PI * 2;
     const right = new THREE.Vector3(Math.cos(rig.yaw), 0, -Math.sin(rig.yaw));
@@ -132,9 +144,8 @@ export class Weapon {
     const first = _ray.intersectObjects(all, false)[0];
     _aimPoint.copy(first ? first.point : _tmp.copy(camera.position).addScaledVector(_dir, RIFLE.range));
 
-    // 2) raio do peito do personagem até o ponto mirado (cobertura na frente dele bloqueia)
-    _origin.copy(rig.pivot);
-    _origin.y -= 0.2;
+    // 2) raio da altura da arma (no ombro) até o ponto mirado (cobertura na frente dele bloqueia)
+    this.originPoint(rig, _origin);
     const toAim = _tmp.copy(_aimPoint).sub(_origin);
     const dist = toAim.length();
     _ray.set(_origin, toAim.normalize());
@@ -153,8 +164,11 @@ export class Weapon {
         const head = hit.object.userData.part === 'head';
         const res = targets.damage(t, head ? RIFLE.headDamage : RIFLE.damage, head);
         if (!res.ignored) this.onHit({ target: t, head, killed: res.killed });
+        this.fx?.blood(hit.point, _ray.ray.direction);
       } else if (hit.face) {
         this.addDecal(hit.point, hit.face.normal, hit.object);
+        const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+        this.fx?.impact(hit.point, n, hit.object.material?.userData?.dust);
       }
     }
 
@@ -167,14 +181,40 @@ export class Weapon {
     character.muzzle.getWorldPosition(this.flash.position);
     character.recoil = 1;
     this.bloom = Math.min(RIFLE.bloomMax, this.bloom + RIFLE.bloomPerShot);
+    play('shot', { vol: 0.9 });
+    this.fx?.addShake(0.12);
     rig.kick(RIFLE.kickPitch * (1 - rig.aimT * 0.4), (Math.random() - 0.5) * RIFLE.kickYaw * 2);
   }
 
   addTracer(a, b) {
-    const geo = new THREE.BufferGeometry().setFromPoints([a.clone(), b.clone()]);
-    const line = new THREE.Line(geo, this.tracerMat.clone());
-    this.scene.add(line);
-    this.tracers.push({ line, life: 0.06 });
+    const t = this.tracers[this.tracerIdx];
+    this.tracerIdx = (this.tracerIdx + 1) % this.tracers.length;
+    const pos = t.line.geometry.attributes.position;
+    pos.setXYZ(0, a.x, a.y, a.z); pos.setXYZ(1, b.x, b.y, b.z); pos.needsUpdate = true;
+    t.line.visible = true; t.life = 0.06;
+  }
+
+  originPoint(rig, out) {
+    out.copy(rig.pivot);
+    out.y += 0.05;
+    out.x += Math.cos(rig.yaw) * rig.sideNow * 0.35;
+    out.z += -Math.sin(rig.yaw) * rig.sideNow * 0.35;
+    return out;
+  }
+
+  // a mira está bloqueada por algo bem na frente do personagem? (cruz fica vermelha)
+  blocked({ rig, solids, camera }) {
+    rig.forward(_dir);
+    const near = Math.max(0, _tmp.copy(rig.pivot).sub(camera.position).dot(_dir));
+    _ray.set(camera.position, _dir); _ray.near = near; _ray.far = RIFLE.range;
+    const first = _ray.intersectObjects(solids, false)[0];
+    if (!first) return false;
+    this.originPoint(rig, _origin);
+    const toAim = _tmp.copy(first.point).sub(_origin);
+    const dist = toAim.length();
+    _ray.set(_origin, toAim.normalize()); _ray.near = 0; _ray.far = dist;
+    const h = _ray.intersectObjects(solids, false)[0];
+    return !!h && dist - h.distance > 1.0;
   }
 
   addDecal(point, normal, obj) {

@@ -3,7 +3,7 @@ import { Input, IS_TOUCH } from './input.js';
 import { makeTextures, setAnisotropy } from './textures.js';
 import { buildMap, SPAWNS } from './map.js';
 import { Player } from './player.js';
-import { Character } from './character.js';
+import { Character, loadCharacterModel } from './character.js';
 import { CameraRig } from './camera.js';
 import { Weapon } from './weapon.js';
 import { Targets } from './targets.js';
@@ -14,51 +14,47 @@ import { Match } from './match.js';
 import { Remotes } from './remotes.js';
 import { TEAM_COLORS } from './character.js';
 import { LOCAL_MODE, MAX_PER_TEAM } from './config.js';
+import { Graphics, savedQuality, saveQuality } from './graphics.js';
+import { FX } from './fx.js';
+import { initAudio, play } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('game');
 
 // ---------- cena ----------
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: !IS_TOUCH || devicePixelRatio < 2, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? 1.25 : 1.5));
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-setAnisotropy(renderer.capabilities.getMaxAnisotropy());
-
-const scene = new THREE.Scene();
-const SKY = 0xa9c9e8;
-scene.background = new THREE.Color(SKY);
-scene.fog = new THREE.Fog(SKY, 45, 110);
-
-const camera = new THREE.PerspectiveCamera(76, 1, 0.05, 300);
-
-scene.add(new THREE.HemisphereLight(0xdfeeff, 0x6b5f50, 1.1));
-const sun = new THREE.DirectionalLight(0xfff1dc, 2.2);
-sun.position.set(18, 30, 10);
-sun.castShadow = true;
-sun.shadow.mapSize.set(IS_TOUCH ? 1024 : 2048, IS_TOUCH ? 1024 : 2048);
-Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 26, bottom: -26, near: 1, far: 80 });
-sun.shadow.bias = -0.0005;
-sun.shadow.normalBias = 0.03;
-scene.add(sun);
+const gfx = new Graphics(canvas);
+const { renderer, scene, camera } = gfx;
+setAnisotropy(gfx.maxAniso);
+const fx = new FX(scene);
 
 const tex = makeTextures();
-const map = buildMap(scene, tex);
+const map = buildMap(scene, tex, gfx.maxAniso, gfx.quality);
 
 // ---------- jogador ----------
 const input = new Input(canvas);
 const player = new Player();
+await loadCharacterModel();
 const me = new Character('orange');
 scene.add(me.root);
 const rig = new CameraRig(camera);
+rig.colliders = map.colliders;
 const weapon = new Weapon(scene, tex);
+weapon.fx = fx;
 const targets = new Targets(scene);
 const hud = new Hud();
 
+// dano recebido: tela vermelha + som + tremor
+const _hudDamage = hud.damage.bind(hud);
+hud.damage = () => { _hudDamage(); play('hurt'); fx.addShake(0.45); };
+
 const remotes = new Remotes(scene, {
   tracer: (a, b) => weapon.addTracer(a, b),
-  flash: (pos) => weapon.showFlash(pos),
+  flash: (pos) => {
+    weapon.showFlash(pos);
+    const d = pos.distanceTo(camera.position);
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    play('shot', { dist: d, pan: right.dot(pos.clone().sub(camera.position).normalize()) * 0.8, vol: 0.9 });
+  },
 });
 
 // entrada "vazia" (parado), usada quando o controle está bloqueado
@@ -77,7 +73,7 @@ function setTeamLook(team) {
 
 function respawnTrain() {
   const s = SPAWNS.orange[Math.floor(Math.random() * SPAWNS.orange.length)];
-  player.spawn(s[0], s[1], 0);
+  player.spawn(s[0], s[1], 0, s[2] || 0);
   player.dead = false; player.hp = 100;
   rig.yaw = 0; rig.pitch = -0.08;
   weapon.refill();
@@ -86,6 +82,7 @@ respawnTrain();
 
 weapon.onHit = ({ target, head, killed }) => {
   hud.hitmarker(killed);
+  play(killed ? 'kill' : 'hit', { vol: head ? 1 : 0.8 });
   if (killed && mode === 'train') hud.kill(profile?.name || 'Você', target.name, head);
 };
 
@@ -225,20 +222,21 @@ $('btn-lobby-back').addEventListener('click', () => {
   showMenu();
 });
 
+// áudio só pode começar depois de um toque/clique
+addEventListener('pointerdown', () => initAudio(), { capture: true });
+document.addEventListener('click', (e) => { if (e.target.closest('button')) play('click', { vol: 0.6 }); }, true);
+
 if (profile) showMenu(); else show('login');
 
 // ---------- loop ----------
-function resize() {
-  const w = innerWidth, h = innerHeight;
-  renderer.setSize(w, h, false);
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-}
+function resize() { gfx.resize(); }
 addEventListener('resize', resize);
 resize();
 
 const STEP = 1 / 120;
 let acc = 0;
+let wasGrounded = true, wasSliding = false, stepAcc = 0, frameN = 0, aimBlocked = false;
+if (new URLSearchParams(location.search).has('debug')) document.body.classList.add('debug');
 
 function tick(dt) {
   const online = mode === 'online' && match;
@@ -251,18 +249,35 @@ function tick(dt) {
   }
   acc += dt;
   while (acc >= STEP) {
-    if (!player.dead) player.update(STEP, inp, map.colliders, rig.yaw, inp.fire || inp.aim);
+    if (!player.dead) player.update(STEP, inp, map.colliders, rig.yaw, inp.fire);
     acc -= STEP;
   }
 
   // personagem acompanha o corpo físico
   me.root.position.copy(player.pos);
   me.root.rotation.y += Math.atan2(Math.sin(rig.yaw - me.root.rotation.y), Math.cos(rig.yaw - me.root.rotation.y)) * (1 - Math.exp(-20 * dt));
-  me.root.rotation.x += ((player.dead ? -Math.PI / 2 * 0.95 : 0) - me.root.rotation.x) * (1 - Math.exp(-8 * dt));
-  const pose = player.sliding ? 'slide' : !player.grounded ? 'air' : player.crouching ? 'crouch' : 'stand';
-  me.animate(dt, player.hSpeed(), pose, rig.pitch);
+  if (!me.actions) me.root.rotation.x += ((player.dead ? -Math.PI / 2 * 0.95 : 0) - me.root.rotation.x) * (1 - Math.exp(-8 * dt));
+  const pose = player.dead ? 'dead' : player.sliding ? 'slide' : !player.grounded ? 'air' : player.crouching ? 'crouch' : 'stand';
+  me.animate(dt, player.hSpeed(), pose, rig.aimPitch, { move: { x: player.moveInput.x, z: player.moveInput.y }, firing: canMove && input.fire });
 
+  // sons de movimento + poeira
+  if (player.grounded && !wasGrounded && !player.dead) {
+    const imp = player.landImpact;
+    if (imp > 0.15) { play('land', { vol: 0.4 + imp * 0.6 }); fx.kick(player.pos, player.vel, 6); fx.addShake(imp * 0.35); }
+  }
+  if (!player.grounded && wasGrounded && player.vel.y > 2) play('jump');
+  if (player.sliding && !wasSliding) { play('slide', { vol: 0.9 }); }
+  if (player.sliding && Math.random() < dt * 30) fx.kick(player.pos, player.vel, 1);
+  if (player.grounded && !player.sliding) {
+    stepAcc += player.hSpeed() * dt;
+    const stride = player.running ? 2.6 : player.crouching ? 1.4 : 2.0;
+    if (stepAcc > stride) { stepAcc = 0; if (!player.crouching) play('step', { vol: player.running ? 0.55 : 0.35 }); }
+  }
+  wasGrounded = player.grounded; wasSliding = player.sliding;
+
+  rig.shake = fx.shake;
   const dist = rig.update(dt, player, inp.aim, map.meshes);
+  fx.update(dt);
   me.setVisible(dist > 0.7);
 
   me.root.updateMatrixWorld(true);
@@ -270,10 +285,11 @@ function tick(dt) {
   weapon.update(dt, ctx);
   if (online) { match.update(dt); remotes.update(dt); }
   else targets.update(dt);
-  hud.update(dt, { player, weapon, spread: weapon.bloom + player.hSpeed() * 0.0025 + (player.grounded ? 0 : 0.035) });
+  if ((frameN = (frameN + 1) % 4) === 0) aimBlocked = canMove && weapon.blocked(ctx);
+  hud.update(dt, { player, weapon, blocked: aimBlocked, spread: weapon.bloom + player.hSpeed() * 0.0025 + (player.grounded ? 0 : 0.035) + (1 - rig.aimT) * 0.008 });
 
   input.endFrame();
-  renderer.render(scene, camera);
+  gfx.render();
 }
 
 let last = performance.now();

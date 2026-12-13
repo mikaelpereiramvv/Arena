@@ -7,9 +7,9 @@ const SPOTS = [
   [0, -8, 0, 0],
   [-6, -11, 3, 2.2],
   [6, -12, 0, 0],
-  [-15, -6, 0, 0],
-  [15, -3, 4, 3.5],
-  [0, -16, 5, 4.5],
+  [-14, -7, 0, 0],
+  [15, -3.5, 3, 3.5],
+  [0, -12, 4, 4],
   [-9, 1, 2.5, 3],
 ];
 
@@ -46,18 +46,21 @@ export class Targets {
       if (t.dead > 0) {
         t.dead -= dt;
         t.fall = Math.min(1, t.fall + dt * 4);
-        c.root.rotation.x = -t.fall * Math.PI / 2 * 0.95; // cai para trás
+        if (c.actions) c.animate(dt, 0, 'dead', 0);
+        else c.root.rotation.x = -t.fall * Math.PI / 2 * 0.95; // cai para trás
         if (t.dead <= 0) { t.hp = 100; t.fall = 0; c.root.rotation.x = 0; t.t = 0; }
         continue;
       }
-      let speed = 0;
+      let speed = 0, dir = 1;
       if (t.amp > 0) {
         t.t += dt;
         const w = t.spd / t.amp;
         c.root.position.x = t.home.x + Math.sin(t.t * w) * t.amp;
-        speed = Math.abs(Math.cos(t.t * w) * t.spd);
+        const v = Math.cos(t.t * w) * t.spd;
+        speed = Math.abs(v); dir = Math.sign(v) || 1;
       }
-      c.animate(dt, speed, 'stand', 0);
+      // alvo olha para +Z; andar em +X é andar para a esquerda dele
+      c.animate(dt, speed, 'stand', 0, { move: { x: -dir, z: 0 } });
     }
   }
 }

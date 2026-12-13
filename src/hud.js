@@ -77,7 +77,11 @@ export class Hud {
     setTimeout(() => d.remove(), 5000);
   }
 
-  update(dt, { player, weapon, spread }) {
+  update(dt, { player, weapon, spread, blocked }) {
+    this.cross.classList.toggle('blocked', !!blocked);
+    // anel de munição em volta do botão de tiro (celular)
+    const off = Math.round(289 * (1 - weapon.ammo / 30));
+    if (this.last.ring !== off) { this.last.ring = off; document.getElementById('t-fire')?.style.setProperty('--ammo-off', off); }
     this.set('hp', this.hp, player.hp);
     this.set('ammo', this.ammo, weapon.ammo);
     this.set('res', this.res, '/ ' + weapon.reserve);

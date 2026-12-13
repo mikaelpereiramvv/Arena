@@ -1,79 +1,374 @@
 import * as THREE from 'three';
-import { worldUVs } from './textures.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { makeMaterials, boxUVs } from './materials.js';
 
-// Arena 40x40 m, simétrica por rotação de 180° (justa para os dois times).
-// Cada caixa: [centroX, baseY, centroZ, largura, altura, profundidade, material]
-// Pulo alcança ~1,2 m: caixas de 1 m dão para subir, de 2 m precisam de degrau.
-const CENTER = [
-  [0, -1, 0, 44, 1, 44, 'floor'],
-  [0, 0, 0, 6, 1, 1, 'metal'],          // mureta central
-];
-const MIRRORED = [
-  [0, 0, 21, 44, 4, 2, 'wall'],          // paredes externas
-  [21, 0, 0, 2, 4, 40, 'wall'],
-  [7, 0, 0, 1.5, 3.5, 1.5, 'wall'],      // pilares centrais
-  [12, 0, -3.5, 1, 3, 5, 'wall'],        // corredor lateral...
-  [12, 0, 3.5, 1, 3, 5, 'wall'],
-  [12, 1.15, 0, 1, 1.85, 2, 'metal'],    // ...com vão baixo: só passa escorregando/agachado
-  [0, 0, 8, 4, 1, 2, 'metal'],           // plataforma em frente ao spawn
-  [5, 0, 11, 3, 1, 1, 'metal'],          // mureta baixa
-  [-5, 0, 12, 2, 2, 2, 'crate'],         // pilha de caixas
-  [-3.5, 0, 12.5, 1, 1, 1, 'crate'],
-  [-5, 2, 12, 1, 1, 1, 'crate'],
-  [15, 0, 14, 2, 2, 2, 'crate'],
-  [15, 0, 12.5, 1, 1, 1, 'crate'],
-  [16.5, 0, 6, 1, 3, 4, 'wall'],
-  [-16, 0, -2, 3, 1, 1, 'crate'],
-  [-7, 0, 5, 2, 1, 2, 'crate'],
-];
+// "Pátio da Refinaria": pátio de serviço abandonado, 40x40 m jogáveis.
+// Simetria por rotação de 180° (cada peça em (x,z) tem gêmea em (-x,-z)).
+// Coberturas de 1 m (pula/agacha) e 2 m+ (cobertura total). Laranja ao sul (+z), Azul ao norte (-z).
+// Layout baseado no plano do revisor de arte.
 
 export const SPAWNS = {
-  orange: [[-3, 16.5], [0, 17], [3, 16.5]],
-  blue: [[3, -16.5], [0, -17], [-3, -16.5]],
+  orange: [[-3, 18, 0.5], [0, 18.5, 0.5], [3, 18, 0.5]],
+  blue: [[3, -18, 0.5], [0, -18.5, 0.5], [-3, -18, 0.5]],
 };
 
-export function buildMap(scene, tex) {
-  const mats = {
-    floor: new THREE.MeshStandardMaterial({ map: tex.floor, roughness: 0.95 }),
-    wall: new THREE.MeshStandardMaterial({ map: tex.wall, roughness: 0.9 }),
-    crate: new THREE.MeshStandardMaterial({ map: tex.crate, roughness: 0.85 }),
-    metal: new THREE.MeshStandardMaterial({ map: tex.metal, roughness: 0.6, metalness: 0.3 }),
-  };
-  const defs = [...CENTER];
-  for (const b of MIRRORED) {
-    defs.push(b);
-    defs.push([-b[0], b[1], -b[2], b[3], b[4], b[5], b[6]]);
-  }
+const _m = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
+const _e = new THREE.Euler();
+const _s = new THREE.Vector3();
+const _p = new THREE.Vector3();
 
+export function buildMap(scene, _tex, aniso = 4, quality = 'high') {
+  const M = makeMaterials(aniso, quality);
   const colliders = [];
+  const parts = new Map();     // chave material+sólido -> geometrias (juntadas no fim: poucos draw calls)
+  const shadowSpots = [];      // sombras de contato no chão
+
+  // adiciona geometria já posicionada no mundo
+  function put(geo, mat, { x = 0, y = 0, z = 0, ry = 0, rx = 0, rz = 0, solid = true, cast = true, hidden = false } = {}) {
+    _e.set(rx, ry, rz); _q.setFromEuler(_e); _p.set(x, y, z); _s.set(1, 1, 1);
+    _m.compose(_p, _q, _s);
+    let g = geo.index ? geo.toNonIndexed() : geo.clone();
+    g.applyMatrix4(_m);
+    for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
+    const key = mat.uuid + (solid ? 's' : 'v') + (cast ? 'c' : 'n') + (hidden ? 'h' : '');
+    if (!parts.has(key)) parts.set(key, { mat, solid, cast, hidden, geos: [] });
+    parts.get(key).geos.push(g);
+  }
+  const collide = (x, y, z, w, h, d) => colliders.push({
+    min: new THREE.Vector3(x - w / 2, y, z - d / 2), max: new THREE.Vector3(x + w / 2, y + h, z + d / 2),
+  });
+  // caixa sólida com colisão (base em y)
+  function block(x, y, z, w, h, d, mat, tile = 2, opts = {}) {
+    const g = new THREE.BoxGeometry(w, h, d);
+    boxUVs(g, w, h, d, tile);
+    put(g, mat, { x, y: y + h / 2, z, ...opts });
+    if (opts.solid !== false) collide(x, y, z, w, h, d);
+  }
+  const contact = (x, z, w, d, a = 0.55) => shadowSpots.push([x, z, w, d, a]);
+
+  // ---------- peças de cenário ----------
+  function crate(x, z, size = 1, y = 0) {
+    block(x, y, z, size, size, size, M.wood, size);
+    const e = 0.07;
+    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const g = new THREE.BoxGeometry(e, size, e);
+      put(g, M.darkMetal, { x: x + sx * (size / 2 - e / 2 + 0.01), y: y + size / 2, z: z + sz * (size / 2 - e / 2 + 0.01), solid: false });
+    }
+    if (y === 0) contact(x, z, size, size);
+  }
+
+  function jersey(x, z, len, alongX = true, h = 1, d = 0.6) {
+    const s = new THREE.Shape();
+    const b = d / 2, t = d * 0.22;
+    s.moveTo(-b, 0); s.lineTo(b, 0); s.lineTo(b, h * 0.12); s.lineTo(t * 1.4, h * 0.3);
+    s.lineTo(t, h); s.lineTo(-t, h); s.lineTo(-t * 1.4, h * 0.3); s.lineTo(-b, h * 0.12); s.closePath();
+    const g = new THREE.ExtrudeGeometry(s, { depth: len, bevelEnabled: false });
+    g.translate(0, 0, -len / 2);
+    const uv = g.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 2, uv.getY(i) / 2);
+    g.computeVertexNormals();
+    put(g, M.concrete, { x, z, ry: alongX ? Math.PI / 2 : 0 });
+    alongX ? collide(x, 0, z, len, h, d) : collide(x, 0, z, d, h, len);
+    alongX ? contact(x, z, len, d + 0.3) : contact(x, z, d + 0.3, len);
+  }
+
+  // contêiner de 2,6 m: chapa pintada + nervuras + porta com trancas numa ponta
+  function container(x, y, z, w, d, mat) {
+    const h = 2.6;
+    block(x, y, z, w, h, d, mat, 2);
+    const long = Math.max(w, d), alongX = w > d;
+    // nervuras verticais (relevo de chapa corrugada)
+    const n = Math.floor(long / 0.6);
+    for (let i = 1; i < n; i++) {
+      const o = -long / 2 + i * (long / n);
+      for (const side of [-1, 1]) {
+        const g = new THREE.BoxGeometry(alongX ? 0.06 : 0.05, h - 0.3, alongX ? 0.05 : 0.06);
+        const px = alongX ? x + o : x + side * (w / 2 + 0.02);
+        const pz = alongX ? z + side * (d / 2 + 0.02) : z + o;
+        put(g, mat, { x: px, y: y + h / 2, z: pz, solid: false, cast: false });
+      }
+    }
+    // moldura escura em cima e embaixo
+    for (const yy of [y + 0.08, y + h - 0.08]) {
+      const g = new THREE.BoxGeometry(w + 0.06, 0.16, d + 0.06);
+      put(g, M.darkMetal, { x, y: yy, z, solid: false, cast: false });
+    }
+    // trancas da porta na ponta +x / +z
+    for (const k of [-0.35, 0.35]) {
+      const g = new THREE.BoxGeometry(alongX ? 0.05 : 0.06, h - 0.4, alongX ? 0.06 : 0.05);
+      const px = alongX ? x + w / 2 + 0.03 : x + k * (w / 2);
+      const pz = alongX ? z + k * (d / 2) : z + d / 2 + 0.03;
+      put(g, M.darkMetal, { x: px, y: y + h / 2, z: pz, solid: false, cast: false });
+    }
+    if (y === 0) contact(x, z, w + 0.4, d + 0.4, 0.6);
+  }
+
+  function sandbags(x, z, len, alongX = true) {
+    const bagL = 0.62, rows = 4;
+    const per = Math.max(1, Math.round(len / bagL));
+    for (let r = 0; r < rows; r++) {
+      const off = r % 2 ? bagL / 2 : 0;
+      const cnt = r % 2 ? per - 1 : per;
+      for (let i = 0; i < cnt; i++) {
+        const o = -len / 2 + bagL / 2 + i * (len / per) + off;
+        const g = new THREE.CapsuleGeometry(0.13, bagL - 0.3, 3, 8);
+        g.rotateZ(Math.PI / 2);
+        g.scale(1, 0.95, 1.9);
+        const rot = (Math.random() - 0.5) * 0.12;
+        put(g, M.sandbag, alongX
+          ? { x: x + o, y: 0.13 + r * 0.24, z, ry: rot, solid: false }
+          : { x, y: 0.13 + r * 0.24, z: z + o, ry: Math.PI / 2 + rot, solid: false });
+      }
+    }
+    alongX ? collide(x, 0, z, len, 1, 0.8) : collide(x, 0, z, 0.8, 1, len);
+    // malha invisível para tiros/câmera
+    const hit = new THREE.BoxGeometry(alongX ? len : 0.7, 0.95, alongX ? 0.7 : len);
+    put(hit, M.sandbag, { x, y: 0.47, z, cast: false, hidden: true });
+    alongX ? contact(x, z, len + 0.3, 1.2) : contact(x, z, 1.2, len + 0.3);
+  }
+
+  function barrel(x, z, mat, tipped = false) {
+    const g = new THREE.CylinderGeometry(0.3, 0.3, 0.95, 16, 1);
+    const uv = g.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 1.9, uv.getY(i) * 0.95);
+    if (tipped) put(g, mat, { x, y: 0.3, z, rz: Math.PI / 2, ry: 0.6 });
+    else put(g, mat, { x, y: 0.475, z });
+    for (const yy of [0.25, 0.7]) if (!tipped) put(new THREE.TorusGeometry(0.305, 0.02, 4, 16), M.darkMetal, { x, y: yy, z, rx: Math.PI / 2, solid: false, cast: false });
+    contact(x, z, 0.8, 0.8, 0.5);
+  }
+
+  // galpão de bomba oco: portas a norte (-z) e leste (+x), janela ao sul
+  function shed(cx, cz, w, d, h, flip) {
+    const t = 0.2, s = flip ? -1 : 1;
+    const door = 1.2, doorH = 2.2;
+    const wall = (x, z, ww, dd, y0 = 0, hh = h) => block(x, y0, z, ww, hh, dd, M.shed, 2);
+    // parede oeste (cheia)
+    wall(cx - s * (w / 2 - t / 2), cz, t, d);
+    // parede leste com porta no meio
+    const ex = cx + s * (w / 2 - t / 2), seg = (d - door) / 2;
+    wall(ex, cz - (door / 2 + seg / 2), t, seg); wall(ex, cz + (door / 2 + seg / 2), t, seg);
+    wall(ex, cz, t, door, doorH, h - doorH);
+    // parede norte com porta
+    const nz = cz - s * (d / 2 - t / 2), segw = (w - door) / 2;
+    wall(cx - (door / 2 + segw / 2), nz, segw, t); wall(cx + (door / 2 + segw / 2), nz, segw, t);
+    wall(cx, nz, door, t, doorH, h - doorH);
+    // parede sul com janela (peitoril 1 m, topo 2 m)
+    const sz = cz + s * (d / 2 - t / 2);
+    wall(cx - (door / 2 + segw / 2), sz, segw, t); wall(cx + (door / 2 + segw / 2), sz, segw, t);
+    wall(cx, sz, door, t, 0, 1.0); wall(cx, sz, door, t, 2.0, h - 2.0);
+    // telhado
+    block(cx, h, cz, w + 0.5, 0.15, d + 0.5, M.darkMetal, 2);
+    // caixote dentro
+    crate(cx - s * 1, cz + s * 1.5, 1);
+    contact(cx, cz, w + 0.6, d + 0.6, 0.45);
+  }
+
+  // caixa d'água: 4 pernas (cobertura fina), travas e tanque a 9 m
+  function waterTower(cx, cz) {
+    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      block(cx + sx * 1.4, 0, cz + sz * 1.4, 0.3, 9, 0.3, M.darkMetal, 1);
+    }
+    for (const yy of [3, 6]) {
+      for (const [w, d, ox, oz] of [[2.8, 0.1, 0, -1.4], [2.8, 0.1, 0, 1.4], [0.1, 2.8, -1.4, 0], [0.1, 2.8, 1.4, 0]]) {
+        put(new THREE.BoxGeometry(w, 0.12, d), M.darkMetal, { x: cx + ox, y: yy, z: cz + oz, solid: false });
+      }
+    }
+    const tank = new THREE.CylinderGeometry(2.2, 2.2, 3.2, 20, 1);
+    const uv = tank.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 7, uv.getY(i) * 1.6);
+    put(tank, M.tank, { x: cx, y: 9 + 1.6, z: cz, solid: false });
+    put(new THREE.ConeGeometry(2.35, 1.1, 20), M.darkMetal, { x: cx, y: 9 + 3.2 + 0.55, z: cz, solid: false });
+    contact(cx, cz, 3.6, 3.6, 0.35);
+  }
+
+  function pipeRack(cx, cz, len, gapY = 1.15) {
+    // postes nas pontas + 3 tubos por cima: passa por baixo escorregando/agachado
+    for (const sx of [-1, 1]) block(cx + sx * (len / 2 - 0.15), 0, cz, 0.3, gapY + 0.8, 1.2, M.yellow, 1);
+    block(cx, gapY, cz, len, 0.12, 1.2, M.darkMetal, 1);
+    for (const oz of [-0.38, 0, 0.38]) {
+      const g = new THREE.CylinderGeometry(0.2, 0.2, len, 12, 1);
+      const uv = g.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i), uv.getY(i) * len / 2);
+      put(g, oz === 0 ? M.containerRust : M.tank, { x: cx, y: gapY + 0.12 + 0.2, z: cz + oz, rz: Math.PI / 2 });
+    }
+    collide(cx, gapY, cz, len, 0.55, 1.2);
+    contact(cx, cz, len, 1.6, 0.3);
+  }
+
+  function lamp(x, z) {
+    block(x, 0, z, 0.2, 6, 0.2, M.darkMetal, 1);
+    put(new THREE.BoxGeometry(0.9, 0.1, 0.2), M.darkMetal, { x: x - Math.sign(x) * 0.35, y: 6, z, solid: false });
+    put(new THREE.BoxGeometry(0.4, 0.08, 0.25), M.lamp, { x: x - Math.sign(x) * 0.65, y: 5.93, z, solid: false, cast: false });
+  }
+
+  // ---------- montagem: meia arena + espelho ----------
+  // chão e muros
+  block(0, -1, 0, 44, 1, 44, M.floor, 4, { cast: false });
+  for (const sg of [1, -1]) {
+    block(0, 0, sg * 21, 44, 4, 2, M.bricks, 2.5);
+    block(sg * 21, 0, 0, 2, 4, 40, M.bricks, 2.5);
+    put(new THREE.BoxGeometry(44.2, 0.25, 2.2), M.concrete, { x: 0, y: 4.12, z: sg * 21, solid: false });
+    put(new THREE.BoxGeometry(2.2, 0.25, 40.2), M.concrete, { x: sg * 21, y: 4.12, z: 0, solid: false });
+  }
+
+  for (const s of [1, -1]) {
+    const X = (v) => v * s, Z = (v) => v * s;
+    const team = s > 0 ? 'orange' : 'blue';
+    // doca de spawn (laje de 0,5 m) com degraus nas pontas
+    block(0, 0, Z(18), 12, 0.5, 4, M.concrete, 2);
+    block(X(6.5), 0, Z(18), 1, 0.25, 4, M.concrete, 1);
+    block(X(-6.5), 0, Z(18), 1, 0.25, 4, M.concrete, 1);
+    for (const px of [-5.5, 5.5]) block(X(px), 0.5, Z(18.8), 0.3, 3.4, 0.3, M.darkMetal, 1);
+    put(new THREE.BoxGeometry(12.4, 0.12, 2.6), M.containerGreen, { x: 0, y: 3.95, z: Z(19), solid: false });
+    contact(0, Z(18), 12.4, 4.4, 0.35);
+    // barris perto da doca
+    barrel(X(-9.4), Z(18), s > 0 ? M.barrelRed : M.barrelBlue);
+    barrel(X(-8.7), Z(18.3), M.barrelRed);
+    barrel(X(-8.9), Z(17.4), M.barrelBlue, true);
+    collide(X(-9), 0, Z(18), 2, 1, 1.4);
+    // caixa d'água (marco do mapa)
+    waterTower(X(-17), Z(18));
+    // contêiner a oeste do spawn
+    container(X(-12), 0, Z(14.5), 6, 2.5, s > 0 ? M.containerRust : M.containerBlue);
+    // sacos de areia na frente da doca
+    sandbags(X(-4), Z(14), 2.5); sandbags(X(4), Z(14), 2.5);
+    // contêineres do flanco leste (o de cima é inalcançável: só bloqueia visão)
+    container(X(17), 0, Z(12), 2.5, 8, s > 0 ? M.containerBlue : M.containerRust);
+    container(X(17), 2.6, Z(13.5), 2.5, 3, M.containerGreen);
+    // tubulação: passa por baixo escorregando
+    pipeRack(X(12), Z(10), 6);
+    // corredor leste
+    block(X(10.5), 0, Z(3), 1, 3, 6, M.concrete, 2);
+    block(X(13.5), 0, Z(3), 1, 3, 6, M.concrete, 2);
+    contact(X(10.5), Z(3), 1.4, 6.4, 0.5); contact(X(13.5), Z(3), 1.4, 6.4, 0.5);
+    // galpão no meio-campo
+    shed(X(-7.5), Z(6), 5, 6, 3.5, s < 0);
+    // caixotes (1 m ao lado de pilha de 2 m = dá para subir)
+    crate(X(-13), Z(9), 1);
+    crate(X(-13), Z(10.1), 1); crate(X(-13), Z(10.1), 1, 1);
+    // muretas baixas no flanco oeste
+    block(X(-16), 0, Z(2.5), 4, 1, 0.4, M.bricks, 2); block(X(-16), 0, Z(4.5), 4, 1, 0.4, M.bricks, 2);
+    contact(X(-16), Z(2.5), 4.4, 0.9, 0.45); contact(X(-16), Z(4.5), 4.4, 0.9, 0.45);
+    // barreira na saída do corredor leste
+    jersey(X(17), Z(6), 3, true);
+    // bloco do centro
+    block(X(4), 0, 0, 2, 1, 1, M.concrete, 2);
+    contact(X(4), 0, 2.4, 1.4, 0.5);
+    // poste
+    lamp(X(18), Z(18));
+    void team;
+  }
+
+  // ---------- junta tudo por material (poucos draw calls) ----------
   const meshes = [];
-  for (const [x, y, z, w, h, d, m] of defs) {
-    const geo = new THREE.BoxGeometry(w, h, d);
-    worldUVs(geo, w, h, d, m === 'floor' ? 3 : m === 'crate' ? 1 : 2); // caixote: 1 desenho por metro
-    const mesh = new THREE.Mesh(geo, mats[m]);
-    mesh.position.set(x, y + h / 2, z);
-    mesh.castShadow = m !== 'floor';
-    mesh.receiveShadow = true;
-    mesh.userData.solid = true;
+  for (const { mat, solid, cast, hidden, geos } of parts.values()) {
+    const g = mergeGeometries(geos, false);
+    g.computeBoundingSphere();
+    const mesh = new THREE.Mesh(g, mat);
+    if (hidden) mesh.visible = false;   // só para tiros/câmera
+    mesh.castShadow = cast; mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
     scene.add(mesh);
-    meshes.push(mesh);
-    colliders.push({
-      min: new THREE.Vector3(x - w / 2, y, z - d / 2),
-      max: new THREE.Vector3(x + w / 2, y + h, z + d / 2),
-    });
+    if (solid) { mesh.userData.solid = true; meshes.push(mesh); }
   }
 
-  // Marcas de spawn coloridas no chão
-  for (const [team, color] of [['orange', 0xff7a1a], ['blue', 0x2f7dff]]) {
-    const z = team === 'orange' ? 17 : -17;
-    const pad = new THREE.Mesh(
-      new THREE.PlaneGeometry(10, 4),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.18, depthWrite: false })
-    );
-    pad.rotation.x = -Math.PI / 2;
-    pad.position.set(0, 0.01, z);
-    scene.add(pad);
-  }
+  // chão de areia fora dos muros
+  const sandGeo = new THREE.PlaneGeometry(500, 500);
+  const suv = sandGeo.attributes.uv;
+  for (let i = 0; i < suv.count; i++) suv.setXY(i, suv.getX(i) * 500 / 7, suv.getY(i) * 500 / 7);
+  const sand = new THREE.Mesh(sandGeo, M.sand);
+  sand.rotation.x = -Math.PI / 2; sand.position.y = -0.03; sand.receiveShadow = true;
+  scene.add(sand);
 
-  return { colliders, meshes };
+  // sombras de contato (1 draw call)
+  scene.add(contactShadows(shadowSpots));
+  // pintura no chão
+  scene.add(floorPaint());
+  // silhuetas da refinaria no horizonte (1 draw call)
+  scene.add(skyline());
+
+  return { colliders, meshes, materials: M };
+}
+
+function radialTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const r = g.createRadialGradient(64, 64, 8, 64, 64, 64);
+  r.addColorStop(0, 'rgba(0,0,0,1)'); r.addColorStop(0.55, 'rgba(0,0,0,.55)'); r.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = r; g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
+function contactShadows(spots) {
+  const mat = new THREE.MeshBasicMaterial({ map: radialTex(), transparent: true, depthWrite: false, opacity: 1, color: 0x000000, fog: false });
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aAlpha; varying float vA;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvA = aAlpha;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vA;')
+      .replace('#include <map_fragment>', 'diffuseColor.a *= texture2D(map, vMapUv).a * vA;');
+  };
+  const geo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
+  const alpha = new Float32Array(spots.length);
+  spots.forEach(([x, z, w, d, a], i) => {
+    _m.compose(_p.set(x, 0.012, z), _q.identity(), _s.set(w * 1.25, 1, d * 1.25));
+    mesh.setMatrixAt(i, _m);
+    alpha[i] = a;
+  });
+  geo.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(alpha, 1));
+  mesh.renderOrder = 1;
+  return mesh;
+}
+
+function floorPaint() {
+  const geos = [], cols = [];
+  const quad = (w, d, x, z, color) => {
+    const g = new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2).translate(x, 0.008, z);
+    const c = new THREE.Color(color);
+    const arr = new Float32Array(g.attributes.position.count * 3);
+    for (let i = 0; i < arr.length; i += 3) { arr[i] = c.r; arr[i + 1] = c.g; arr[i + 2] = c.b; }
+    g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+    g.deleteAttribute('uv');
+    geos.push(g);
+  };
+  const Y = 0xd8b23a;
+  quad(40, 0.15, 0, 0, Y);                                   // linha central
+  for (let a = 0; a < 24; a++) {                             // círculo do centro
+    const t = a / 24 * Math.PI * 2;
+    const g = new THREE.PlaneGeometry(0.5, 0.12).rotateX(-Math.PI / 2).rotateY(-t + Math.PI / 2).translate(Math.cos(t) * 2.2, 0.009, Math.sin(t) * 2.2);
+    const arr = new Float32Array(g.attributes.position.count * 3).fill(0);
+    const c = new THREE.Color(Y);
+    for (let i = 0; i < arr.length; i += 3) { arr[i] = c.r; arr[i + 1] = c.g; arr[i + 2] = c.b; }
+    g.setAttribute('color', new THREE.BufferAttribute(arr, 3)); g.deleteAttribute('uv');
+    geos.push(g);
+  }
+  for (const [s, c] of [[1, 0xe2651c], [-1, 0x2f6fd6]]) {
+    quad(12, 0.2, 0, s * 15.9, c);                            // borda da doca na cor do time
+    for (const lx of [-15, -9, 9, 15]) quad(0.12, 8, lx, s * 8, 0xcfc8b8); // faixas das pistas
+  }
+  const g = mergeGeometries(geos);
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, transparent: true, opacity: 0.7, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }));
+  m.receiveShadow = true;
+  return m;
+}
+
+function skyline() {
+  const geos = [];
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const add = (g, x, y, z) => { g.translate(x, y, z); for (const k of Object.keys(g.attributes)) if (k !== 'position') g.deleteAttribute(k); geos.push(g.index ? g.toNonIndexed() : g); };
+  for (let i = 0; i < 26; i++) {
+    const ang = (i / 26) * Math.PI * 2 + rnd(-0.08, 0.08);
+    const r = rnd(70, 130);
+    const x = Math.cos(ang) * r, z = Math.sin(ang) * r;
+    const kind = i % 4;
+    if (kind === 0) { const h = rnd(18, 34); add(new THREE.CylinderGeometry(rnd(1, 1.8), rnd(1.4, 2.2), h, 8), x, h / 2, z); }   // torre
+    else if (kind === 1) { const h = rnd(7, 11); add(new THREE.CylinderGeometry(rnd(6, 9), rnd(6, 9), h, 14), x, h / 2, z); }    // tanque
+    else if (kind === 2) { add(new THREE.BoxGeometry(rnd(10, 22), rnd(6, 12), rnd(8, 14)), x, 4, z); }                         // galpão
+    else { const h = rnd(25, 40); add(new THREE.CylinderGeometry(0.4, 0.9, h, 6), x, h / 2, z); }                             // chaminé
+  }
+  const g = mergeGeometries(geos);
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x7d776b, fog: true }));
+  return m;
 }

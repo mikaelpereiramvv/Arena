@@ -4,7 +4,7 @@ import * as THREE from 'three';
 export const TUNING = {
   radius: 0.35,
   standHeight: 1.8,
-  crouchHeight: 1.05,
+  crouchHeight: 1.10,
   walkSpeed: 5.5,
   runSpeed: 8.5,
   crouchSpeed: 3.0,
@@ -13,12 +13,16 @@ export const TUNING = {
   gravity: 21,
   jumpSpeed: 7.2,       // ~1,23 m de altura
   slideMinSpeed: 6.5,   // velocidade mínima para começar a escorregar
-  slideBoost: 3.5,      // impulso ao começar
+  slideBoost: 2.5,      // impulso ao começar (só se o último slide foi há mais de slideBoostGap s)
+  slideBoostGap: 1.2,
   slideMaxSpeed: 13,
   slideFriction: 5.5,   // desaceleração durante o slide (m/s²)
   slideEndSpeed: 4.2,
   slideMaxTime: 1.1,
-  slideCooldown: 0.45,
+  slideCooldown: 0.8,
+  stepUp: 0.3,          // sobe degraus de até 30 cm andando
+  coyote: 0.1,          // ainda pode pular 0,1 s depois de sair da beirada
+  jumpBuffer: 0.12,     // apertar pular um pouco antes de tocar o chão vale
 };
 
 const _fwd = new THREE.Vector3();
@@ -29,8 +33,10 @@ export class Player {
   constructor() {
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector3();
-    this.height = TUNING.standHeight;
+    this.height = TUNING.standHeight;   // visual (câmera), suave
+    this.colH = TUNING.standHeight;     // colisão: abaixa na hora
     this.grounded = false;
+    this.coyoteT = 0; this.jumpBufT = 0; this.lastSlide = -99; this.time = 0;
     this.crouching = false;
     this.sliding = false;
     this.running = false;
@@ -43,11 +49,11 @@ export class Player {
     this.landImpact = 0;
   }
 
-  spawn(x, z, yaw) {
-    this.pos.set(x, 0.05, z);
+  spawn(x, z, yaw, y = 0.05) {
+    this.pos.set(x, y + 0.05, z);
     this.vel.set(0, 0, 0);
     this.sliding = this.crouching = false;
-    this.height = TUNING.standHeight;
+    this.height = this.colH = TUNING.standHeight;
     this.spawnYaw = yaw;
   }
 
@@ -65,6 +71,9 @@ export class Player {
   update(dt, input, colliders, yaw, blockSprint) {
     const T = TUNING;
     this.slideCd = Math.max(0, this.slideCd - dt);
+    this.time += dt;
+    this.coyoteT = this.grounded ? T.coyote : Math.max(0, this.coyoteT - dt);
+    if (input.hit('Space')) this.jumpBufT = T.jumpBuffer; else this.jumpBufT = Math.max(0, this.jumpBufT - dt);
 
     // Direção desejada relativa à câmera
     const ax = input.axis();           // analógico (joystick) ou teclado
@@ -88,16 +97,19 @@ export class Player {
       this.sliding = true;
       this.slideTime = 0;
       this.slideDir.set(this.vel.x, 0, this.vel.z).normalize();
-      const s = Math.min(speed + T.slideBoost, T.slideMaxSpeed);
+      const boost = this.time - this.lastSlide > T.slideBoostGap ? T.slideBoost : 0;
+      this.lastSlide = this.time;
+      const s = Math.min(speed + boost, T.slideMaxSpeed);
       this.vel.x = this.slideDir.x * s;
       this.vel.z = this.slideDir.z * s;
     }
 
     // Pulo
     let jumped = false;
-    if (input.hit('Space') && this.grounded && this.canStand(colliders)) {
+    if (this.jumpBufT > 0 && (this.grounded || this.coyoteT > 0) && this.vel.y <= 0.5 && this.canStand(colliders)) {
       this.vel.y = T.jumpSpeed;
       this.grounded = false;
+      this.coyoteT = 0; this.jumpBufT = 0;
       jumped = true;
       if (this.sliding) this.endSlide(); // slide-jump: mantém o embalo
     }
@@ -132,6 +144,7 @@ export class Player {
     const low = this.sliding || this.crouching;
     if (!low && !this.canStand(colliders)) this.crouching = true;
     const targetH = (this.sliding || this.crouching) ? T.crouchHeight : T.standHeight;
+    this.colH = targetH;   // colisão muda na hora (passa sob a viga mesmo começando o slide perto)
     this.height += (targetH - this.height) * (1 - Math.exp(-14 * dt));
 
     // gravidade + colisão
@@ -144,7 +157,7 @@ export class Player {
     this.moveAxis('y', dt, colliders);
     if (this.grounded && !wasGrounded && vyBefore < -4) this.landImpact = Math.min(1, -vyBefore / 14);
 
-    if (this.pos.y < -20) this.spawn(0, 17, 0);
+    if (this.pos.y < -20) this.spawn(0, 18, 0, 0.5);
   }
 
   endSlide() {
@@ -153,7 +166,7 @@ export class Player {
     this.crouching = true; // levanta sozinho se o botão estiver solto e houver espaço
   }
 
-  overlaps(c, h = this.height) {
+  overlaps(c, h = this.colH) {
     const r = TUNING.radius, p = this.pos;
     return p.x + r > c.min.x && p.x - r < c.max.x &&
            p.z + r > c.min.z && p.z - r < c.max.z &&
@@ -174,8 +187,16 @@ export class Player {
       if (!this.overlaps(c)) continue;
       if (axis === 'y') {
         if (d < 0) { this.pos.y = c.max.y + eps; this.grounded = true; }
-        else this.pos.y = c.min.y - this.height - eps;
+        else this.pos.y = c.min.y - this.colH - eps;
       } else {
+        // degrau baixo: sobe em vez de parar
+        const rise = c.max.y - this.pos.y;
+        if (rise > 0 && rise <= TUNING.stepUp && this.coyoteT > 0) {
+          const oldY = this.pos.y;
+          this.pos.y = c.max.y + eps;
+          if (colliders.every((o) => !this.overlaps(o))) continue;
+          this.pos.y = oldY;
+        }
         this.pos[axis] = d > 0 ? c.min[axis] - r - eps : c.max[axis] + r + eps;
       }
       this.vel[axis] = 0;

@@ -69,14 +69,14 @@ export class Input {
     ui.className = 'hidden';
     ui.innerHTML = `
       <div id="t-stick"><div id="t-knob"></div></div>
-      <button class="tb" id="t-pause" aria-label="Pausar">❚❚</button>
-      <button class="tb" id="t-swap" aria-label="Trocar ombro">⇄</button>
-      <button class="tb" id="t-reload" aria-label="Recarregar">R</button>
-      <button class="tb" id="t-aim" aria-label="Mirar">◎</button>
-      <button class="tb" id="t-slide" aria-label="Escorregar">⤓</button>
-      <button class="tb" id="t-jump" aria-label="Pular">⤒</button>
-      <button class="tb big" id="t-fire" aria-label="Atirar">●</button>
-      <button class="tb" id="t-fire2" aria-label="Atirar">●</button>`;
+      <button class="tb" id="t-pause" aria-label="Pausar"><svg viewBox="0 0 24 24" class="i"><path d="M9 5v14M15 5v14"/></svg></button>
+      <button class="tb" id="t-swap" aria-label="Trocar ombro"><svg viewBox="0 0 24 24" class="i"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg></button>
+      <button class="tb" id="t-reload" aria-label="Recarregar"><svg viewBox="0 0 24 24" class="i"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+      <button class="tb" id="t-aim" aria-label="Mirar"><svg viewBox="0 0 24 24" class="i"><circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg></button>
+      <button class="tb" id="t-slide" aria-label="Escorregar"><svg viewBox="0 0 24 24" class="i"><circle cx="17" cy="6" r="2"/><path d="M15 9l-4 4-5 1M11 13l3 4h6M3 20h18"/></svg></button>
+      <button class="tb" id="t-jump" aria-label="Pular"><svg viewBox="0 0 24 24" class="i"><path d="M6 14l6-6 6 6M6 19l6-6 6 6"/></svg></button>
+      <button class="tb big" id="t-fire" aria-label="Atirar"><svg viewBox="0 0 24 24" class="i"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg><svg class="ring" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46"/></svg></button>
+      <button class="tb" id="t-fire2" aria-label="Atirar"><svg viewBox="0 0 24 24" class="i"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg></button>`;
     document.body.appendChild(ui);
     this.touchUI = ui;
     const stickEl = ui.querySelector('#t-stick');
@@ -216,9 +216,14 @@ export class Input {
   }
 
   // corre com Shift, ou empurrando o joystick até o fim para frente
+  // trava de corrida no celular: empurrou até 80% para frente, continua correndo
+  // até soltar o joystick ou puxar para trás
   wantsRun() {
     if (this.keys.has('ShiftLeft')) return true;
-    return Math.hypot(this.stick.x, this.stick.y) > 0.9 && this.stick.y > 0.6;
+    const m = Math.hypot(this.stick.x, this.stick.y);
+    if (this.stick.id === null || this.stick.y < 0.2) this.runLock = false;
+    else if (m > 0.8 && this.stick.y > 0.55) this.runLock = true;
+    return !!this.runLock;
   }
 
   down(code) { return this.keys.has(code) || this.vkeys.has(code); }
