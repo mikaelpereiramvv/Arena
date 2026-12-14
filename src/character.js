@@ -4,6 +4,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { Character as BoxCharacter, TEAM_COLORS } from './character-box.js';
+import { loadRealModel, RealCharacter, hasRealModel } from './character-real.js';
 
 export { TEAM_COLORS };
 
@@ -51,7 +52,21 @@ const KEEP_WEAPON = 'AK';
 const WEAPONS = ['Revolver', 'Sniper', 'Revolver_Small', 'Pistol', 'SMG', 'GrenadeLauncher', 'ShortCannon',
   'Shotgun', 'Sniper_2', 'RocketLauncher', 'AK', 'Shovel', 'Knife_2', 'Knife_1'];
 
+// Soldado realista (proporções humanas, animações de fuzil). "?toon" na URL força o antigo.
 export async function loadCharacterModel() {
+  const forceToon = typeof location !== 'undefined' && /[?&]toon\b/.test(location.search);
+  if (!forceToon) {
+    try {
+      await loadRealModel();
+      return true;
+    } catch (e) {
+      console.warn('Soldado realista não carregou, usando o cartoon.', e);
+    }
+  }
+  return loadToonModel();
+}
+
+async function loadToonModel() {
   try {
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
@@ -274,5 +289,6 @@ class SoldierCharacter {
 }
 
 export function Character(team) {
+  if (hasRealModel()) return new RealCharacter(team);
   return TEMPLATE ? new SoldierCharacter(team) : new BoxCharacter(team);
 }

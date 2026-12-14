@@ -27,6 +27,18 @@ const _p = new THREE.Vector3();
 
 export function buildMap(scene, _tex, aniso = 4, quality = 'high') {
   const M = makeMaterials(aniso, quality);
+  // estilo realista: cores de contêineres e tintas como no mundo real (desbotadas pelo sol)
+  const REAL = {
+    containerRust: 0xc0563a, containerBlue: 0x3a82b8, containerGreen: 0x4f845a, containerTeal: 0x5a9aa0,
+    containerPurple: 0x7d6a92, containerYellow: 0xd9ae38, containerPink: 0xcf9a8c, shed: 0x97a8a0,
+    barrelRed: 0x9a3428, barrelBlue: 0x2c5a8a, barrelYellow: 0xb8902a, tank: 0xb24a34, yellow: 0xd4a12a,
+  };
+  for (const [k, hex] of Object.entries(REAL)) if (M[k]) {
+    M[k].color.setHex(hex);
+    M[k].roughness = 0.7;
+  }
+  M.floor.color.setHex(0xc9c3b8); M.bricks.color.setHex(0xd8c0a8); M.concrete.color.setHex(0xd2ccc0);
+  M.wood.color.setHex(0xc8a27a); M.sand.color.setHex(0xe0c8a0);
   const colliders = [];
   const parts = new Map();     // chave material+sólido -> geometrias (juntadas no fim: poucos draw calls)
   const shadowSpots = [];      // sombras de contato no chão

@@ -1,0 +1,13 @@
+soldier-real.glb
+================
+Mesh + texture: "SWAT Male" (psx-21-police) by elbolilloduro
+  https://elbolilloduro.itch.io/objetos-low-poly-estilo-psx  (models: CC0 1.0)
+  Note from the author: some textures were made with images from Textures.com;
+  those images may be used inside games but not redistributed as standalone textures.
+Rig (66-bone human skeleton) + animations: Mesh2Motion project, CC0 1.0
+  https://github.com/Mesh2Motion/mesh2motion-app  (static/assets/human/variations/psx-21-police.glb,
+  static/assets/human/animations/{rifle-idle,rifle-fire,rifle-run,rifle-walk,strafe-left,strafe-right,
+  walk-backwards,crouch-idle,crouch-walk,jump-air,slide,death-b,death-d,hit-chest,hit-head}.glb)
+Combined with gltf-transform (translation tracks kept only for the pelvis, scale tracks dropped,
+resampled, meshopt-compressed). Clips: Rifle_Idle, Rifle_Fire, Rifle_Run, Rifle_Walk, Strafe_Left,
+Strafe_Right, Walk_Back, Crouch_Idle, Crouch_Walk, Jump_Air, Slide, Death_B, Death_D, Hit_Chest, Hit_Head.
