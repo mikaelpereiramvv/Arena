@@ -1,6 +1,6 @@
 // Service worker: guarda o jogo para abrir rápido e funcionar offline.
 // Ao publicar uma versão nova, aumente o número abaixo.
-const VERSION = 'arena-v9';
+const VERSION = 'arena-v10';
 const CORE = [
   './', './index.html', './style.css', './manifest.webmanifest',
   './vendor/three.module.min.js',

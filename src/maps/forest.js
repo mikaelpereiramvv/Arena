@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { makeMaterials, boxUVs } from '../materials.js';
+import { makeMaterials, boxUVs, forestRealMaterials } from '../materials.js';
+import { buildTrees, buildProps, rockGeometry, rockMaterial, groundCover, coverMaterial, coverGeos, loadTile, loadTex } from './forestReal.js';
 
 // "Floresta": clareira de 70x70 m cercada por penhascos e mata fechada.
 // Simetria por rotação de 180° (cada peça em (x,z) tem gêmea em (-x,-z)).
@@ -34,10 +35,12 @@ const MODELS = {
   ipe: 'yellow_ipe_tree', tropical: 'tropical_tree', dead: 'dead_tree', bush: 'bush_green', bushDark: 'bush_dark',
   rock: 'rock', rockL: 'rock_large', reeds: 'reeds', tent: 'tent',
 };
+// árvores low-poly -> árvores procedurais realistas (EZ-Tree: carvalho, freixo, álamo, pinheiro)
+const REAL_TREE = { broadL: 'oakL', broad: 'oakM', ipe: 'aspenM', tropical: 'ashL', dead: 'oakM', pine: 'pineM', pineTall: 'pineL' };
 // quanto cada tipo balança com o vento
 const SWAY = { pine: 0.45, pineTall: 0.55, broad: 1, broadL: 1, ipe: 1, tropical: 0.9, dead: 0.25, bush: 0.4, bushDark: 0.4, reeds: 1.4 };
 // realce de cor (estilo cartoon vibrante): [saturação, brilho]
-const BOOST = { rock: [1.0, 1.12], rockL: [1.0, 1.12], tent: [1.5, 0.92], dead: [1.1, 1.1], default: [1.45, 1.12] };
+const BOOST = { rock: [1.0, 1.12], rockL: [1.0, 1.12], tent: [0.75, 0.8], dead: [1.1, 1.1], default: [1.45, 1.12] };
 
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -72,8 +75,9 @@ const tick = () => { uTime.value = performance.now() / 1000; };
 
 export function buildForest(group, _tex, aniso = 4, quality = 'high') {
   const Q = { low: 0, medium: 1, high: 2 }[quality] ?? 1;
-  const M = makeMaterials(aniso, quality);
+  const M = forestRealMaterials(makeMaterials(aniso, quality));
   const colliders = [];
+  const real = { trees: [], props: [], rocks: [], reeds: [] };   // listas da versão realista
   const parts = new Map();
   const shadowSpots = [];
   const proxies = { ground: [], wood: [], rock: [] };   // caixas invisíveis para tiros/câmera
@@ -105,12 +109,42 @@ export function buildForest(group, _tex, aniso = 4, quality = 'high') {
   const deco = (x, y, z, w, h, d, mat, tile = 1, opts = {}) => block(x, y, z, w, h, d, mat, tile, { solid: false, cast: false, ...opts });
   const contact = (x, z, w, d, a = 0.5) => shadowSpots.push([x, z, w, d, a]);
   const noGrass = [];         // retângulos sem grama (além das colisões): [x, z, w, d]
-  const prop = (k, x, z, o = {}) => nature.push({ k, x, z, y: o.y ?? 0, ry: o.ry ?? 0, sx: o.sx ?? o.s ?? 1, sy: o.sy ?? o.s ?? 1, sz: o.sz ?? o.s ?? 1, far: !!o.far, fit: o.fit, sway: o.sway ?? (SWAY[k] || 0) });
+  const prop = (k, x, z, o = {}) => {
+    nature.push({ k, x, z, y: o.y ?? 0, ry: o.ry ?? 0, sx: o.sx ?? o.s ?? 1, sy: o.sy ?? o.s ?? 1, sz: o.sz ?? o.s ?? 1, far: !!o.far, fit: o.fit, sway: o.sway ?? (SWAY[k] || 0) });
+    realProp(k, x, z, o);
+  };
+  // mesma peça na versão realista (árvores/pedras/troncos escaneados)
+  function realProp(k, x, z, o) {
+    const y = o.y ?? 0, ry = o.ry ?? 0, sx = o.sx ?? o.s ?? 1, sy = o.sy ?? o.s ?? 1, sz = o.sz ?? o.s ?? 1;
+    const hr = hash(x * 1.31 + 0.5, z * 0.77 - 0.3);
+    const seed = real.rocks.length + 1;
+    switch (k) {
+      case 'log': real.props.push({ k: 'log', x, z, y: y - sy * 0.12, ry: ry + (hr < 0.5 ? Math.PI : 0), fit: [sx * 1.05, sy * 2.15, sz * 2.15] }); break;
+      case 'stump': real.props.push({ k: 'stump', x, z, y: -0.05, ry: hr * 6.28, fit: [sx * 2.5, 0.45, sz * 2.5] }); break;
+      case 'rock': case 'rockL':
+        if (o.fit) {
+          const q = Math.abs(Math.round(ry / (Math.PI / 2))) % 2 === 1;
+          const [w, h, d] = q ? [o.fit[2], o.fit[1], o.fit[0]] : o.fit;
+          real.rocks.push({ x, z, w: w * 1.15, h: h * 1.06, d: d * 1.15, ry, seed, detail: k === 'rock' ? 2 : Q >= 2 ? 3 : 2 });
+        } else if (k === 'rock') real.rocks.push({ x, z, y: -0.08, w: 1.4 * sx, h: 0.85 * sy, d: 1.15 * sz, ry, seed, detail: 1 });
+        else real.rocks.push({ x, z, y: y - 0.4, w: 4.4 * sx, h: 2.6 * sy, d: 3.6 * sz, ry, seed, detail: Q >= 2 ? 3 : 2 });
+        break;
+      case 'bush': case 'bushDark': real.trees.push({ k: k === 'bushDark' ? 'bush3' : hr < 0.5 ? 'bush1' : 'bush2', x, z, y: -0.05, ry, s: sx * (0.85 + hr * 0.35) }); break;
+      case 'reeds': real.reeds.push([x, z, sx]); break;
+      case 'tent': break;
+      default: {
+        const fk = o.far ? ({ pine: hr < 0.6 ? 'pineM' : 'ashM', pineTall: hr < 0.6 ? 'pineL' : 'oakL', broadL: 'oakL', tropical: 'ashL', ipe: 'aspenL' }[k] || REAL_TREE[k])
+          : k === 'broad' && hr < 0.45 ? 'ashM' : REAL_TREE[k];
+        if (fk) real.trees.push({ k: fk, x, z, y: y - 0.3, ry, s: sx * (0.9 + hr * 0.2), bare: k === 'dead' });
+      }
+    }
+  }
 
   // ---------- peças ----------
   // árvore do meio do mapa: tronco fino serve de cobertura
   function tree(k, x, z, s = 1, ry = 0) {
     prop(k, x, z, { s, ry });
+    real.props.push({ k: 'roots', x, z, y: -0.08, ry: ry * 1.7 + 0.4, sx: 1.25 * s, sy: 1.1 * s, sz: 1.25 * s });
     collide(x, 0, z, 0.5, 7, 0.5);
     proxy('wood', x, 0, z, 0.34 * s, 4.5 * s, 0.34 * s);
     contact(x, z, 2.2 * s, 2.2 * s, 0.4);
@@ -135,19 +169,19 @@ export function buildForest(group, _tex, aniso = 4, quality = 'high') {
     const x0 = Math.min(a, b), x1 = Math.max(a, b);
     const len = x1 - x0, cx = (x0 + x1) / 2;
     const n = Math.ceil(len / 1.9);
-    for (let i = 0; i <= n; i++) block(x0 + (len * i) / n, 0, z, 0.14, 1.1, 0.14, M.darkWood, 1);
-    for (const yy of [0.42, 0.86]) deco(cx, yy, z, len + 0.2, 0.13, 0.06, M.plank, 2, { solid: true, cast: true });
+    for (let i = 0; i <= n; i++) block(x0 + (len * i) / n, 0, z, 0.14, 1.1, 0.14, M.realDarkWood, 1);
+    for (const yy of [0.42, 0.86]) deco(cx, yy, z, len + 0.2, 0.13, 0.06, M.realPlank, 2, { solid: true, cast: true });
     collide(cx, 0, z, len, 1.0, 0.3);
     contact(cx, z, len, 0.6, 0.3);
   }
   // muro baixo de pedra (1 m)
   function lowWall(x, z, len, alongX = true) {
-    alongX ? block(x, 0, z, len, 1.0, 0.6, M.stone, 1.5) : block(x, 0, z, 0.6, 1.0, len, M.stone, 1.5);
+    alongX ? block(x, 0, z, len, 1.0, 0.6, M.realStone, 1.5) : block(x, 0, z, 0.6, 1.0, len, M.realStone, 1.5);
     // pedras soltas no topo (quebra a linha reta)
     for (let i = 0; i < 3; i++) {
       const o = (i - 1) * len * 0.3;
       const g = new THREE.BoxGeometry(0.5, 0.18, 0.45); boxUVs(g, 0.5, 0.18, 0.45, 1.5);
-      put(g, M.stone, alongX ? { x: x + o, y: 1.05, z, ry: R(-0.3, 0.3), solid: false } : { x, y: 1.05, z: z + o, ry: R(-0.3, 0.3), solid: false });
+      put(g, M.realStone, alongX ? { x: x + o, y: 1.05, z, ry: R(-0.3, 0.3), solid: false } : { x, y: 1.05, z: z + o, ry: R(-0.3, 0.3), solid: false });
     }
     alongX ? contact(x, z, len + 0.4, 1.2, 0.5) : contact(x, z, 1.2, len + 0.4, 0.5);
   }
@@ -205,17 +239,17 @@ export function buildForest(group, _tex, aniso = 4, quality = 'high') {
     const L = (lx, lz) => [cx + s * lx, cz + s * lz];
     const w = 7, d = 5, h = 3, t = 0.2, W = w / 2, D = d / 2;
     // piso
-    block(cx, 0, cz, w, 0.08, d, M.plank, 2);
+    block(cx, 0, cz, w, 0.08, d, M.realPlank, 2);
     // oeste: cheia | leste: porta | sul: porta | norte: 2 janelas (peitoril 1 m, topo 2 m)
     // (coordenadas locais; em s=-1 tudo gira 180°)
-    wall(L, 'z', -W + t / 2, -D, D, h, t, M.plank, [[0.6, 1.0, 1.0, 2.0]]);
-    wall(L, 'z', W - t / 2, -D, D, h, t, M.plank, [[0.8, 1.3, 0, 2.2]]);
-    wall(L, 'x', D - t / 2, -W + t, W - t, h, t, M.plank, [[-1.4, 1.3, 0, 2.2]]);
-    wall(L, 'x', -D + t / 2, -W + t, W - t, h, t, M.plank, [[-1.8, 1.4, 1.0, 2.0], [1.6, 1.4, 1.0, 2.0]]);
+    wall(L, 'z', -W + t / 2, -D, D, h, t, M.realPlank, [[0.6, 1.0, 1.0, 2.0]]);
+    wall(L, 'z', W - t / 2, -D, D, h, t, M.realPlank, [[0.8, 1.3, 0, 2.2]]);
+    wall(L, 'x', D - t / 2, -W + t, W - t, h, t, M.realPlank, [[-1.4, 1.3, 0, 2.2]]);
+    wall(L, 'x', -D + t / 2, -W + t, W - t, h, t, M.realPlank, [[-1.8, 1.4, 1.0, 2.0], [1.6, 1.4, 1.0, 2.0]]);
     // vigas de canto
     for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
       const [x, z] = L(sx * (W - 0.05), sz * (D - 0.05));
-      deco(x, 0, z, 0.26, h, 0.26, M.darkWood, 1, { cast: true });
+      deco(x, 0, z, 0.26, h, 0.26, M.realDarkWood, 1, { cast: true });
     }
     // telhado de duas águas (cumeeira ao longo de X)
     const rise = 1.3, half = D + 0.45, slope = Math.hypot(half, rise), ang = Math.atan2(rise, half);
@@ -231,15 +265,15 @@ export function buildForest(group, _tex, aniso = 4, quality = 'high') {
       const g = new THREE.ExtrudeGeometry(sh, { depth: t, bevelEnabled: false });
       g.translate(0, 0, -t / 2);
       const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 2, uv.getY(i) / 2);
-      put(g, M.plank, { x: cx + side * (W - t / 2), y: h, z: cz, ry: Math.PI / 2, solid: false });
+      put(g, M.realPlank, { x: cx + side * (W - t / 2), y: h, z: cz, ry: Math.PI / 2, solid: false });
     }
     collide(cx, h, cz, w, rise * 0.6, d);   // telhado não deixa ninguém subir
     // caixote dentro + batentes da janela
     const [bx, bz] = L(-2.2, 1.1);
-    block(bx, 0, bz, 1, 1, 1, M.plank, 1);
+    block(bx, 0, bz, 1, 1, 1, M.realPlank, 1);
     for (const lx of [-1.8, 1.6]) {
       const [x, z] = L(lx, -D + t / 2);
-      deco(x, 0.92, z, 1.6, 0.1, t + 0.12, M.darkWood);
+      deco(x, 0.92, z, 1.6, 0.1, t + 0.12, M.realDarkWood);
     }
     contact(cx, cz, w + 0.8, d + 0.8, 0.45);
   }
@@ -253,17 +287,17 @@ export function buildForest(group, _tex, aniso = 4, quality = 'high') {
       for (const [a0, a1, y0, y1] of list) {
         const mid = (a0 + a1) / 2, len = a1 - a0;
         const [x, z] = axis === 'x' ? L(mid, c) : L(c, mid);
-        axis === 'x' ? block(x, y0, z, len, y1 - y0, t, M.stone, 1.5) : block(x, y0, z, t, y1 - y0, len, M.stone, 1.5);
+        axis === 'x' ? block(x, y0, z, len, y1 - y0, t, M.realStone, 1.5) : block(x, y0, z, t, y1 - y0, len, M.realStone, 1.5);
       }
     };
     seg('x', -O + t / 2, [[-O, -1.3, 0, 3.4], [-1.3, 1.1, 0, 1.25], [1.1, O, 0, 2.6]]);       // norte (inimigo)
     seg('x', O - t / 2, [[-O, -0.6, 0, 3.0], [0.6, O, 0, 3.9]]);                               // sul: porta sem verga
     seg('z', O - t / 2, [[-O + t, -0.6, 0, 3.2], [-0.6, 0.6, 1.15, 3.0], [0.6, O - t, 0, 2.4]]); // leste: buraco 1,15 m
     seg('z', -O + t / 2, [[-O + t, -0.3, 0, 4.3], [-0.3, O - t, 0, 3.3]]);                     // oeste
-    deco(cx, 0, cz, 2 * O - 2 * t, 0.025, 2 * O - 2 * t, M.stone, 1.5, { solid: true, nocol: true });   // piso (sem colisão: não atrapalha o buraco)
+    deco(cx, 0, cz, 2 * O - 2 * t, 0.025, 2 * O - 2 * t, M.realStone, 1.5, { solid: true, nocol: true });   // piso (sem colisão: não atrapalha o buraco)
     noGrass.push([cx, cz, 2 * O, 2 * O]);
     // ameias quebradas no topo do lado oeste
-    for (const lz of [-1.4, 0.2]) { const [x, z] = L(-O + t / 2, lz); deco(x, lz < 0 ? 4.3 : 3.3, z, t + 0.08, 0.45, 0.6, M.stone, 1.5, { cast: true }); }
+    for (const lz of [-1.4, 0.2]) { const [x, z] = L(-O + t / 2, lz); deco(x, lz < 0 ? 4.3 : 3.3, z, t + 0.08, 0.45, 0.6, M.realStone, 1.5, { cast: true }); }
     // entulho em volta
     for (const [lx, lz, sc] of [[3.0, -0.5, 0.45], [2.9, 1.2, 0.3], [-1.0, -3.1, 0.35], [1.8, -3.0, 0.25], [-3.0, 1.5, 0.4]]) {
       const [x, z] = L(lx, lz);
@@ -282,30 +316,30 @@ export function buildForest(group, _tex, aniso = 4, quality = 'high') {
       const zc = (z0 + z1) / 2, len = Math.abs(z1 - z0);
       collide(0, 0, zc, W, top, len);
       proxy('wood', 0, 0, zc, W, top, len);
-      block(0, top - 0.12, zc, W, 0.12, len, M.plank, 2, { solid: true });   // tábuas
+      block(0, top - 0.12, zc, W, 0.12, len, M.realPlank, 2, { solid: true });   // tábuas
       for (const sx of [-1, 1]) {
         // vigas laterais (escondem o vão) + corrimão (1 m acima do piso)
-        deco(sx * (W / 2 - 0.08), 0, zc, 0.16, top - 0.1, len, M.darkWood, 1, { cast: true });
-        deco(sx * (W / 2 - 0.07), top + 0.92, zc, 0.12, 0.1, len + 0.05, M.darkWood, 1, { solid: true, cast: true });
+        deco(sx * (W / 2 - 0.08), 0, zc, 0.16, top - 0.1, len, M.realDarkWood, 1, { cast: true });
+        deco(sx * (W / 2 - 0.07), top + 0.92, zc, 0.12, 0.1, len + 0.05, M.realDarkWood, 1, { solid: true, cast: true });
         collide(sx * (W / 2 - 0.07), top, zc, 0.14, 1.0, len);
       }
     }
     // postes do corrimão
     for (const z of [-3.4, -2.3, -1.15, 0, 1.15, 2.3, 3.4]) {
       const top = Math.abs(z) < 1.2 ? 0.7 : Math.abs(z) < 2.4 ? 0.5 : 0.25;
-      for (const sx of [-1, 1]) deco(sx * (W / 2 - 0.07), 0, z, 0.16, top + 1.02, 0.16, M.darkWood, 1, { solid: true, cast: true });
+      for (const sx of [-1, 1]) deco(sx * (W / 2 - 0.07), 0, z, 0.16, top + 1.02, 0.16, M.realDarkWood, 1, { solid: true, cast: true });
     }
     // estacas dentro d'água
-    for (const z of [-1.2, 1.2]) for (const sx of [-1, 1]) deco(sx * (W / 2 + 0.15), -0.3, z, 0.22, 0.7, 0.22, M.darkWood);
+    for (const z of [-1.2, 1.2]) for (const sx of [-1, 1]) deco(sx * (W / 2 + 0.15), -0.3, z, 0.22, 0.7, 0.22, M.realDarkWood);
     contact(0, 0, W + 0.6, 7.4, 0.35);
   }
 
   // pinguela simples (tábuas a 15 cm: sobe sozinho)
   function footbridge(x, z) {
-    block(x, 0, z, 1.6, 0.15, 5.2, M.plank, 1.5);
+    block(x, 0, z, 1.6, 0.15, 5.2, M.realPlank, 1.5);
     for (const sx of [-1, 1]) {
-      for (const oz of [-2.4, 0, 2.4]) deco(x + sx * 0.75, 0, z + oz, 0.1, 1.0, 0.1, M.darkWood, 1, { cast: true });
-      deco(x + sx * 0.75, 0.95, z, 0.07, 0.07, 4.9, M.darkWood);
+      for (const oz of [-2.4, 0, 2.4]) deco(x + sx * 0.75, 0, z + oz, 0.1, 1.0, 0.1, M.realDarkWood, 1, { cast: true });
+      deco(x + sx * 0.75, 0.95, z, 0.07, 0.07, 4.9, M.realDarkWood);
     }
   }
 
@@ -336,7 +370,7 @@ export function buildForest(group, _tex, aniso = 4, quality = 'high') {
     lowWall(X(6), Z(10.5), 3.5);
     log(X(10), Z(9), 5, 0.45, true);
     // cabana (telhado na cor do time)
-    cabin(X(-18), Z(17), s, s > 0 ? M.containerRust : M.containerBlue);
+    cabin(X(-18), Z(17), s, s > 0 ? M.realRoofOrange : M.realRoofBlue);
     // torre em ruínas perto da ponte
     tower(X(-7), Z(5.5), s);
     // pista direita: árvore caída apoiada em pedras (vão de 1,15 m: só agachado/escorregando)
@@ -437,21 +471,41 @@ export function buildForest(group, _tex, aniso = 4, quality = 'high') {
   }
 
   // ---------- chão, água, vida ----------
-  const mask = paintMask();
-  group.add(ground(M, mask, Q));
-  group.add(water());
-  group.add(contactShadows(shadowSpots));
-  group.add(mountains());
-  if (flames.length) group.add(fire(flames));
   const footprints = colliders.filter((c) => c.max.x - c.min.x < 30 && c.max.z - c.min.z < 30 && c.min.y < 0.2);
   const blocked = (x, z, pad = 0.15) => footprints.some((c) => x > c.min.x - pad && x < c.max.x + pad && z > c.min.z - pad && z < c.max.z + pad)
     || noGrass.some(([nx, nz, w, d]) => Math.abs(x - nx) < w / 2 && Math.abs(z - nz) < d / 2);
-  group.add(grass(mask, blocked, Q));
-  group.add(flowers(mask, blocked, Q));
+  // galhos secos espalhados pelo chão
+  seed = 61;
+  for (let i = 0, n = [40, 90, 150][Q]; i < n; i++) {
+    const x = R(-HALF, HALF), z = R(-HALF, HALF);
+    if (blocked(x, z, 0.4) || Math.abs(z - streamZ(x)) < STREAM_W / 2 + 0.3) continue;
+    const sc = R(1.6, 3.2);
+    real.props.push({ k: 'branches', x, z, y: -0.03, ry: R(0, 6.28), sx: sc, sy: sc, sz: sc });
+  }
+  const mask = paintMask(real, footprints, noGrass);
+  const state = { trees: null, removed: false };
+  group.add(ground(mask, Q, aniso, state));
+  group.add(water(Q));
+  group.add(contactShadows(shadowSpots));
+  group.add(mountains());
+  if (flames.length) group.add(fire(flames));
   group.add(leaves(Q));
+  group.add(motes(Q));
+  // pedras: icosaedros deformados com textura triplanar (1 malha)
+  const rockMesh = new THREE.Mesh(rockGeometry(real.rocks), rockMaterial(Q, aniso));
+  rockMesh.castShadow = true; rockMesh.receiveShadow = true; rockMesh.matrixAutoUpdate = false; rockMesh.name = 'forest-rocks';
+  group.add(rockMesh);
+  // névoa da mata (mais fria/esverdeada); devolve a do jogo quando o mapa sai
+  group.addEventListener('removed', () => { state.removed = true; state.restoreFog?.(); });
 
-  // ---------- modelos (assíncrono) ----------
-  loadNature(nature, group, Q);
+  // ---------- vegetação realista (assíncrono); se falhar, volta aos modelos low-poly ----------
+  loadReal(group, real, nature, mask, Q, aniso, state).catch((e) => {
+    console.warn('Floresta realista não carregou, usando modelos simples:', e);
+    if (group.parent) {
+      loadNature(nature.filter((p) => p.k !== 'rock' && p.k !== 'rockL'), group, Q);
+      group.add(grass(mask, blocked, Q));
+    }
+  });
 
   return { colliders, meshes, spawns: SPAWNS, targetSpots: checkTargets(TARGETS, colliders), bounds: HALF };
 }
@@ -467,17 +521,17 @@ function checkTargets(spots, colliders) {
   });
 }
 
-// ---------- máscara do chão: R = trilha de terra, G = leito do riacho ----------
+// ---------- máscara do chão: R = trilha, G = leito do riacho, B = mata (perto de árvores/pedras), A = obstáculo ----------
 const MASK_W = 80, MASK_N = 256;
-function paintMask() {
+function paintMask(real, footprints = [], noGrass = []) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = MASK_N;
-  const g = cv.getContext('2d');
+  const g = cv.getContext('2d', { willReadFrequently: true });
   g.fillStyle = '#000'; g.fillRect(0, 0, MASK_N, MASK_N);
   g.globalCompositeOperation = 'lighter';
   const k = MASK_N / MASK_W;
-  const blob = (x, z, r, rgb, a) => {
-    for (const s of [1, -1]) {
+  const blob = (x, z, r, rgb, a, mirror = true) => {
+    for (const s of mirror ? [1, -1] : [1]) {
       const cx = (s * x / MASK_W + 0.5) * MASK_N, cz = (s * z / MASK_W + 0.5) * MASK_N;
       const gr = g.createRadialGradient(cx, cz, 0, cx, cz, r * k);
       gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(0.6, `rgba(${rgb},${a * 0.6})`); gr.addColorStop(1, `rgba(${rgb},0)`);
@@ -505,73 +559,137 @@ function paintMask() {
   blob(-18, 17, 5.0, '255,0,0', 0.25);
   // leito do riacho
   for (let x = -40; x <= 40; x += 0.5) blob(x, streamZ(x), 2.7, '0,255,0', 0.12);
+  // chão de mata (folhas/agulhas) em volta das árvores e pedras
+  for (const t of real?.trees || []) if (Math.max(Math.abs(t.x), Math.abs(t.z)) < 42) blob(t.x, t.z, t.k.startsWith('bush') ? 3 : 6.5, '0,0,255', t.k.startsWith('bush') ? 0.25 : 0.4, false);
+  for (const r of real?.rocks || []) if (Math.max(Math.abs(r.x), Math.abs(r.z)) < 42) blob(r.x, r.z, Math.max(r.w, r.d) * 0.9 + 1, '0,0,255', 0.3, false);
   const data = g.getImageData(0, 0, MASK_N, MASK_N).data;
+  // A: obstáculos (sem grama embaixo de cercas, cabanas, ponte...)
+  const px = (x) => Math.floor((x / MASK_W + 0.5) * MASK_N);
+  for (let i = 3; i < data.length; i += 4) data[i] = 0;
+  const rect = (x0, z0, x1, z1) => {
+    for (let j = Math.max(0, px(z0)); j <= Math.min(MASK_N - 1, px(z1)); j++)
+      for (let i = Math.max(0, px(x0)); i <= Math.min(MASK_N - 1, px(x1)); i++) data[(j * MASK_N + i) * 4 + 3] = 255;
+  };
+  for (const c of footprints) if (c.max.y > 0.12) rect(c.min.x - 0.1, c.min.z - 0.1, c.max.x + 0.1, c.max.z + 0.1);
+  for (const [x, z, w, d] of noGrass) rect(x - w / 2, z - d / 2, x + w / 2, z + d / 2);
   const at = (x, z) => {
     const i = Math.min(MASK_N - 1, Math.max(0, Math.floor((x / MASK_W + 0.5) * MASK_N)));
     const j = Math.min(MASK_N - 1, Math.max(0, Math.floor((z / MASK_W + 0.5) * MASK_N)));
     const o = (j * MASK_N + i) * 4;
     return [data[o] / 255, data[o + 1] / 255];
   };
-  const tex = new THREE.CanvasTexture(cv);
-  tex.flipY = false;
+  const tex = new THREE.DataTexture(new Uint8Array(data.buffer.slice(0)), MASK_N, MASK_N, THREE.RGBAFormat);
+  tex.magFilter = tex.minFilter = THREE.LinearFilter;
   tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
   return { tex, at };
 }
 
-// chão: grama + trilhas de terra + leito molhado, morros fora da arena (1 draw call)
-function ground(M, mask, Q) {
+// chão fotográfico (Poly Haven): grama rala, folhas/agulhas de mata, terra e trilha de cascalho,
+// misturados por máscara + ruído em coordenadas do mundo (sem repetição visível). 1 draw call.
+function ground(mask, Q, aniso, state) {
   const SIZE = 250, SEG = [56, 72, 90][Q];
   const geo = new THREE.PlaneGeometry(SIZE, SIZE, SEG, SEG).rotateX(-Math.PI / 2);
-  const pos = geo.attributes.position, uv = geo.attributes.uv;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), z = pos.getZ(i);
-    pos.setY(i, terrainH(x, z));
-    uv.setXY(i, x / 4, z / 4);           // grama repete a cada 4 m
-  }
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) pos.setY(i, terrainH(pos.getX(i), pos.getZ(i)));
   geo.computeVertexNormals();
-  const mat = M.grass.clone();
-  mat.color.setHex(0xffffff);
-  const dirt = M.dirt.map;
+  geo.deleteAttribute('uv');
+  const T = (f, srgb) => loadTile(f, srgb, Q, aniso);
+  const U = {
+    tMeadow: { value: T('meadow.webp', true) }, tLeaves: { value: T('floor_leaves.webp', true) },
+    tSoil: { value: T('floor_ground.webp', true) }, tTrail: { value: T('floor_trail.webp', true) },
+    tMeadowN: { value: T('meadow_n.webp', false) }, tLeavesN: { value: T('floor_leaves_n.webp', false) },
+    tSoilN: { value: T('floor_ground_n.webp', false) }, tTrailN: { value: T('floor_trail_n.webp', false) },
+    uMask: { value: mask.tex },
+  };
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.97, metalness: 0 });
+  mat.userData.dust = new THREE.Color(0x6e5f45);
+  const NORM = Q > 0;
   mat.onBeforeCompile = (sh) => {
-    sh.uniforms.uDirt = { value: dirt };
-    sh.uniforms.uMask = { value: mask.tex };
+    Object.assign(sh.uniforms, U);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vGW;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vGW; varying vec3 vGN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGW = (modelMatrix * vec4(transformed, 1.0)).xyz; vGN = normalize(mat3(modelMatrix) * objectNormal);');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-varying vec3 vGW; uniform sampler2D uDirt; uniform sampler2D uMask;
+varying vec3 vGW; varying vec3 vGN;
+uniform sampler2D tMeadow, tLeaves, tSoil, tTrail, tMeadowN, tLeavesN, tSoilN, tTrailN, uMask;
 float gh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
 float gn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
-  return mix(mix(gh(i),gh(i+vec2(1,0)),f.x), mix(gh(i+vec2(0,1)),gh(i+vec2(1,1)),f.x), f.y); }`)
+  return mix(mix(gh(i),gh(i+vec2(1,0)),f.x), mix(gh(i+vec2(0,1)),gh(i+vec2(1,1)),f.x), f.y); }
+vec4 gW; vec2 gUV, gUV2; float gB1, gB2;`)
       .replace('#include <map_fragment>', `
-vec3 gC = texture2D(map, vMapUv).rgb;
-float n1 = gn(vGW.xz * 0.07), n2 = gn(vGW.xz * 0.23 + 7.0);
-// grama viva: manchas mais amarelas e mais escuras
-vec3 grassC = gC * mix(vec3(0.95, 1.12, 0.55), vec3(1.35, 1.3, 0.55), n1 * 0.8 + n2 * 0.2);
-vec3 dC = texture2D(uDirt, vMapUv * 1.4).rgb * vec3(1.15, 1.0, 0.82);
-vec2 mk = texture2D(uMask, vGW.xz / ${MASK_W.toFixed(1)} + 0.5).rg;
-float dm = smoothstep(0.2, 0.75, mk.r + (n2 - 0.5) * 0.35);
-vec3 col = mix(grassC, dC, dm);
-float wet = smoothstep(0.18, 0.55, mk.g);
-col = mix(col, dC * vec3(0.55, 0.5, 0.42), wet);
-// morros: mais escuros e azulados ao longe
-float far = smoothstep(40.0, 90.0, max(abs(vGW.x), abs(vGW.z)));
-col = mix(col, gC * vec3(0.7, 0.95, 0.6), far * 0.6);
-diffuseColor.rgb *= col;`);
+{
+  vec2 p = vGW.xz;
+  vec4 mk = texture2D(uMask, p / ${MASK_W.toFixed(1)} + 0.5);
+  float n1 = gn(p * 0.045), n2 = gn(p * 0.17 + 7.0), n3 = gn(p * 0.6 + 3.0);
+  float ring = max(abs(p.x), abs(p.y));
+  float edge = smoothstep(29.0, 38.0, ring);
+  float forest = smoothstep(0.32, 0.72, clamp(mk.b * 1.5 + edge + (n1 - 0.5) * 0.7 + (n3 - 0.5) * 0.15, 0.0, 1.0));
+  float trail = smoothstep(0.2, 0.72, mk.r + (n2 - 0.5) * 0.4 + (n3 - 0.5) * 0.12);
+  float wet = smoothstep(0.16, 0.5, mk.g + (n3 - 0.5) * 0.06);
+  float soil = smoothstep(0.58, 0.82, n2 * 0.75 + n3 * 0.25) * (1.0 - trail) * (1.0 - forest * 0.5);
+  gUV = p; gUV2 = mat2(0.8, -0.6, 0.6, 0.8) * p;
+  gB1 = smoothstep(0.25, 0.75, n3); gB2 = smoothstep(0.3, 0.7, n2);
+  vec3 meadow = mix(texture2D(tMeadow, gUV / 2.4).rgb, texture2D(tMeadow, gUV2 / 3.3 + 0.37).rgb, gB1);
+  meadow *= mix(vec3(0.82, 0.98, 0.62), vec3(1.05, 1.0, 0.78), n1);
+  vec3 leaves = mix(texture2D(tLeaves, gUV / 3.0).rgb, texture2D(tLeaves, gUV2 / 4.2 + 0.61).rgb, gB2);
+  vec3 soilC = texture2D(tSoil, gUV / 2.8).rgb;
+  vec3 trailC = texture2D(tTrail, gUV / 2.6).rgb;
+  gW = vec4(1.0 - forest, forest, 0.0, 0.0);
+  vec3 col = mix(meadow, leaves, forest);
+  col = mix(col, soilC, soil * 0.8);   gW = mix(gW, vec4(0, 0, 1, 0), soil * 0.8);
+  col = mix(col, trailC, trail);       gW = mix(gW, vec4(0, 0, 0, 1), trail);
+  col = mix(col, trailC * vec3(0.42, 0.42, 0.38), wet); gW = mix(gW, vec4(0, 0, 0, 1), wet);
+  // morros: chão de mata mais escuro; variação grande de tom
+  float far = smoothstep(38.0, 80.0, ring);
+  col = mix(col, leaves * vec3(0.7, 0.75, 0.62), far * 0.5);
+  col *= 0.86 + 0.26 * n1;
+  diffuseColor.rgb *= col;
+  roughnessFactor = mix(0.97, 0.55, wet * 0.8);
+}`)
+      .replace('#include <roughnessmap_fragment>', '')
+      .replace('float roughnessFactor = roughness;', '')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+${NORM ? `{
+  vec3 tn = (texture2D(tMeadowN, gUV / 2.4).xyz * 2.0 - 1.0) * gW.x + (texture2D(tLeavesN, gUV / 3.0).xyz * 2.0 - 1.0) * gW.y
+          + (texture2D(tSoilN, gUV / 2.8).xyz * 2.0 - 1.0) * gW.z + (texture2D(tTrailN, gUV / 2.6).xyz * 2.0 - 1.0) * gW.w;
+  vec3 wn = normalize(normalize(vGN) + vec3(tn.x, 0.0, tn.y) * 0.9);
+  normal = normalize((viewMatrix * vec4(wn, 0.0)).xyz);
+}` : ''}`);
+    // roughnessFactor é declarado antes do mapa
+    sh.fragmentShader = sh.fragmentShader.replace('void main() {', 'void main() {\n  float roughnessFactor = roughness;');
   };
-  mat.customProgramCacheKey = () => 'forest-ground';
+  mat.customProgramCacheKey = () => 'forest-ground-real' + Q;
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.matrixAutoUpdate = false;
-  mesh.onBeforeRender = tick;     // relógio do vento (grama, árvores, água)
+  mesh.name = 'forest-ground';
+  // relógio do vento, LOD das árvores, névoa da mata
+  const FOG = new THREE.Color(0x9fae9e);
+  let saved = null;
+  mesh.onBeforeRender = (renderer, scene, camera) => {
+    tick();
+    if (state.removed) return;
+    if (scene.fog && scene.fog.isFog) {
+      if (!saved) {
+        saved = { c: scene.fog.color.clone(), n: scene.fog.near, f: scene.fog.far, fog: scene.fog };
+        state.restoreFog = () => { saved.fog.color.copy(saved.c); saved.fog.near = saved.n; saved.fog.far = saved.f; };
+      }
+      scene.fog.color.copy(FOG); scene.fog.near = 24; scene.fog.far = 185;
+    }
+    if (state.trees) {
+      if (camera.isPerspectiveCamera) state.trees.update(camera);
+      state.trees.bake(renderer, scene);
+    }
+  };
   return mesh;
 }
 
-// água do riacho: transparente, reflete o céu, ondinhas animadas
-function water() {
+// água do riacho: ondas por ruído (normal procedural), reflexo do céu com Fresnel, fundo visível no raso, espuma nas margens
+function water(Q) {
   const pts = [], idx = [];
-  const W = STREAM_W / 2;
+  const W = STREAM_W / 2 + 0.35;
   let n = 0;
   for (let x = -HALF - 3; x <= HALF + 3.01; x += 0.5) {
     const z = streamZ(x);
@@ -583,29 +701,111 @@ function water() {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
   geo.setIndex(idx);
   geo.computeVertexNormals();
-  const mat = new THREE.MeshStandardMaterial({ color: 0x0fa3c8, roughness: 0.3, metalness: 0, transparent: true, opacity: 0.9, depthWrite: false, envMapIntensity: 0.3 });
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.08, metalness: 0, transparent: true, depthWrite: false, envMapIntensity: 0.38 });
+  mat.userData.dust = new THREE.Color(0xc8dde0);
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = uTime;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vWW;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vWW; uniform float uTime;\n${STREAM_GLSL}`)
-      .replace('#include <map_fragment>', `#include <map_fragment>
-float across = abs(vWW.z - streamZ(vWW.x)) / ${W.toFixed(2)};
-float edge = smoothstep(0.62, 1.0, across);
-float rip = sin(vWW.x * 2.3 - uTime * 2.6 + sin(vWW.z * 3.1) * 1.5) * sin(vWW.z * 2.9 + uTime * 1.3);
-diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75, 1.0, 0.95), edge * 0.35 + max(rip, 0.0) * 0.1);
-diffuseColor.a *= 1.0 - smoothstep(0.85, 1.0, across) * 0.7;`)
+      .replace('#include <common>', `#include <common>
+varying vec3 vWW; uniform float uTime;
+${STREAM_GLSL}
+float wh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+float wn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(wh(i),wh(i+vec2(1,0)),f.x), mix(wh(i+vec2(0,1)),wh(i+vec2(1,1)),f.x), f.y); }
+float wH(vec2 p){
+  vec2 fl = vec2(-uTime * 0.55, 0.0);
+  return wn(p * vec2(1.3, 2.2) + fl) * 0.55 + wn(p * vec2(3.1, 4.6) + fl * 1.9 + vec2(0.0, uTime * 0.2)) * 0.3
+       + wn(p * 8.0 + fl * 3.1 + vec2(uTime * 0.3, 0.0)) * 0.15;
+}
+float wAcross, wEdge;`)
+      .replace('#include <map_fragment>', `
+wAcross = abs(vWW.z - streamZ(vWW.x)) / ${(STREAM_W / 2).toFixed(2)};
+wEdge = smoothstep(0.55, 1.05, wAcross);
+float foam = smoothstep(0.75, 1.0, wAcross) * smoothstep(0.42, 0.75, wn(vWW.xz * vec2(1.4, 3.0) + vec2(-uTime * 0.6, 0.0)) * 0.7 + wn(vWW.xz * 7.0 - uTime) * 0.3);
+vec3 deep = vec3(0.02, 0.035, 0.03), shallow = vec3(0.09, 0.11, 0.08);
+diffuseColor.rgb = mix(deep, shallow, wEdge) + foam * vec3(0.35);
+diffuseColor.a = mix(0.78, 0.2, wEdge) + foam * 0.35;`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-normal = normalize(normal + vec3(sin(vWW.x * 3.0 + uTime * 2.1) * 0.12, cos(vWW.z * 4.0 + vWW.x * 1.3 - uTime * 1.7) * 0.12, 0.0));`);
+{
+  float e = 0.06;
+  vec2 p = vWW.xz;
+  float h0 = wH(p), hx = wH(p + vec2(e, 0.0)), hz = wH(p + vec2(0.0, e));
+  float k = mix(0.55, 0.25, wEdge);
+  vec3 wN = normalize(vec3(-(hx - h0) / e * k, 1.0, -(hz - h0) / e * k));
+  normal = normalize((viewMatrix * vec4(wN, 0.0)).xyz);
+}`)
+      .replace('#include <opaque_fragment>', `
+{
+  float NdV = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+  float fr = 0.02 + 0.98 * pow(1.0 - NdV, 5.0);
+  diffuseColor.a = mix(diffuseColor.a, 1.0, fr * 0.75);
+  diffuseColor.a *= 1.0 - smoothstep(1.02, 1.22, wAcross);
+}
+#include <opaque_fragment>`);
   };
-  mat.customProgramCacheKey = () => 'forest-water';
+  mat.customProgramCacheKey = () => 'forest-water-real';
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
+  mesh.receiveShadow = Q > 0;
   mesh.renderOrder = 2;
   mesh.matrixAutoUpdate = false;
+  mesh.name = 'forest-water';
   return mesh;
+}
+
+// grama, samambaias, folhas/pinhas no chão e juncos (depois que os modelos carregam)
+async function loadReal(group, real, nature, mask, Q, aniso, state) {
+  // em paralelo: os modelos do chão carregam enquanto as árvores são geradas
+  const propsP = buildProps(group, real.props, Q, aniso);
+  const coverP = coverGeos();
+  const trees = await buildTrees(group, real.trees, Q, aniso, uTime);
+  if (!trees || !group.parent) return;
+  state.trees = trees;
+  const G = await coverP;
+  await propsP;
+  if (!group.parent) return;
+  const ZONE = {
+    grass: '(1.0 - smoothstep(0.12, 0.5, gMk.r)) * (1.0 - smoothstep(0.08, 0.3, gMk.g)) * (1.0 - gMk.a) * (1.0 - 0.8 * smoothstep(0.25, 0.85, gMk.b)) * 0.97',
+    fern: '(smoothstep(0.12, 0.65, gMk.b) * 0.75 + smoothstep(28.0, 33.5, max(abs(gWp.x), abs(gWp.y))) * 0.7) * (1.0 - smoothstep(0.1, 0.4, gMk.r)) * (1.0 - smoothstep(0.05, 0.25, gMk.g)) * (1.0 - gMk.a)',
+    litter: '(1.0 - smoothstep(0.05, 0.25, gMk.g)) * (1.0 - gMk.a) * (0.35 + 0.5 * gMk.b)',
+  };
+  const common = { mask: mask.tex, maskW: MASK_W, half: HALF + 1.2 };
+  const grassM = groundCover('grass', {
+    ...common, count: [600, 1600, 3200][Q], tile: [16, 22, 28][Q], fadeNear: [5, 7.5, 10][Q], fadeFar: [7.6, 10.6, 13.6][Q],
+    geo: (Q >= 2 ? G.grassC : G.grassD).clone(), mat: coverMaterial(Q, aniso, uTime, 'grass'), seed: 77, sMin: 1.7, sMax: 2.7, zone: ZONE.grass,
+  });
+  const fernM = groundCover('fern', {
+    ...common, count: [180, 420, 800][Q], tile: [30, 36, 44][Q], fadeNear: [10, 14, 18][Q], fadeFar: [14, 17.5, 21.5][Q],
+    geo: G.fernA.clone(), mat: coverMaterial(Q, aniso, uTime, 'fern', 'ground_cover', 0.5), seed: 91, sMin: 2.2, sMax: 3.4, zone: ZONE.fern,
+  });
+  for (const m of [grassM, fernM]) { m.receiveShadow = Q > 0; group.add(m); }
+  if (Q > 0) {
+    const quad = new THREE.PlaneGeometry(0.75, 0.75).rotateX(-Math.PI / 2).translate(0, 0.02, 0);
+    const lit = groundCover('litter', {
+      ...common, count: [0, 500, 1100][Q], tile: 24, fadeNear: 8, fadeFar: 11.5,
+      geo: quad, mat: coverMaterial(Q, aniso, uTime, 'litter', 'pine_cover', 0), seed: 5, sMin: 0.8, sMax: 1.4, zone: ZONE.litter,
+    });
+    lit.receiveShadow = true;
+    group.add(lit);
+  }
+  // juncos/capim alto nas margens do riacho
+  if (real.reeds.length) {
+    const m = new THREE.InstancedMesh(G.grassB.clone(), coverMaterial(Q, aniso, uTime, 'reeds', 'ground_cover', 1.2), real.reeds.length * 2);
+    let i = 0;
+    for (const [x, z, s] of real.reeds) for (let j = 0; j < 2; j++) {
+      _e.set(0, hash(x + j, z) * 6.28, 0); _q.setFromEuler(_e);
+      const sc = (2.4 + hash(z, x + j) * 1.2) * s;
+      _m.compose(_p.set(x + (j - 0.5) * 0.5, 0, z + hash(x, j) * 0.4 - 0.2), _q, _s.set(sc, sc * 1.9, sc));
+      m.setMatrixAt(i++, _m);
+    }
+    m.receiveShadow = Q > 0; m.matrixAutoUpdate = false; m.name = 'forest-reeds';
+    m.computeBoundingSphere();
+    group.add(m);
+  }
+  // barracas: modelo simples com cores sóbrias
+  loadNature(nature.filter((p) => p.k === 'tent'), group, Q);
 }
 
 // tufos de grama instanciados balançando ao vento
@@ -731,11 +931,12 @@ function windPatch(mat, key, code, tint = false) {
 
 // folhas caindo (1 draw call)
 function leaves(Q) {
-  const count = [40, 90, 170][Q];
+  const count = [25, 60, 110][Q];
   const P = new Float32Array(count * 3), S = new Float32Array(count * 4);
   let seed = 4242;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  const PAL = [[1, 0.55, 0.12], [1, 0.8, 0.2], [0.55, 0.85, 0.2], [0.95, 0.35, 0.15]];
+  // folhas secas e agulhas (tons reais, apagados)
+  const PAL = [[0.36, 0.24, 0.11], [0.5, 0.36, 0.16], [0.3, 0.32, 0.13], [0.44, 0.2, 0.09], [0.58, 0.46, 0.22]];
   const C = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
     P[i * 3] = (rnd() * 2 - 1) * 34; P[i * 3 + 1] = 0; P[i * 3 + 2] = (rnd() * 2 - 1) * 34;
@@ -763,7 +964,7 @@ void main(){
   p.z += cos(t * 0.9 + aSeed.w) * 1.0;
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = clamp(0.16 * uScale / -mv.z, 1.0, 28.0);
+  gl_PointSize = clamp(0.11 * uScale / -mv.z, 1.0, 22.0);
   vC = color; vRot = t * 3.0 + aSeed.w;
 }`,
     fragmentShader: `
@@ -775,10 +976,60 @@ void main(){
   q.x *= 1.9;
   if (dot(q, q) > 0.2) discard;
   gl_FragColor = vec4(vC * (0.75 + 0.5 * (0.5 - q.y)), 1.0);
+  #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`,
   });
   const pts = new THREE.Points(geo, mat);
+  pts.onBeforeRender = (renderer, _sc, cam) => {
+    const h = renderer.getDrawingBufferSize(_v2).y;
+    uScale.value = h * 0.5 / Math.tan(THREE.MathUtils.degToRad((cam.fov || 70) / 2));
+  };
+  return pts;
+}
+
+// poeira/pólen flutuando na luz (pontinhos claros, aditivos; 1 draw call)
+function motes(Q) {
+  const count = [0, 160, 320][Q];
+  const P = new Float32Array(Math.max(1, count) * 3), S = new Float32Array(Math.max(1, count) * 4);
+  let seed = 999;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < count; i++) {
+    P[i * 3] = (rnd() * 2 - 1) * 34; P[i * 3 + 1] = 0.4 + rnd() * 5; P[i * 3 + 2] = (rnd() * 2 - 1) * 34;
+    S[i * 4] = rnd() * 100; S[i * 4 + 1] = 0.1 + rnd() * 0.25; S[i * 4 + 2] = 0.5 + rnd(); S[i * 4 + 3] = rnd() * 6.28;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(S, 4));
+  geo.setDrawRange(0, count);
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 3, 0), 60);
+  const uScale = { value: 300 };
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uTime, uScale },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `
+attribute vec4 aSeed; uniform float uTime; uniform float uScale; varying float vA;
+void main(){
+  float t = uTime * aSeed.y + aSeed.x;
+  vec3 p = position;
+  p.x += sin(t * 0.7 + aSeed.w) * 1.5; p.z += cos(t * 0.5 + aSeed.w) * 1.5; p.y += sin(t * 0.9) * 0.6;
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  gl_Position = projectionMatrix * mv;
+  float d = -mv.z;
+  gl_PointSize = clamp(0.035 * aSeed.z * uScale / d, 1.0, 6.0);
+  vA = (0.5 + 0.5 * sin(t * 3.0 + aSeed.w)) * smoothstep(22.0, 6.0, d) * smoothstep(0.5, 2.0, d);
+}`,
+    fragmentShader: `
+varying float vA;
+void main(){
+  vec2 q = gl_PointCoord - 0.5;
+  float a = smoothstep(0.25, 0.0, dot(q, q)) * vA * 0.55;
+  gl_FragColor = vec4(vec3(1.0, 0.93, 0.75) * a, a);
+}`,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.visible = count > 0;
+  pts.name = 'forest-motes';
   pts.onBeforeRender = (renderer, _sc, cam) => {
     const h = renderer.getDrawingBufferSize(_v2).y;
     uScale.value = h * 0.5 / Math.tan(THREE.MathUtils.degToRad((cam.fov || 70) / 2));
@@ -819,11 +1070,12 @@ function mountains() {
   const geos = [];
   let seed = 3;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  const low = new THREE.Color(0x2f6e4a), high = new THREE.Color(0x8fb2c8), snow = new THREE.Color(0xf2f6ff);
+  // serras cobertas de mata, azuladas pela distância (sem neve, sombreamento suave)
+  const low = new THREE.Color(0x26321f), high = new THREE.Color(0x3a4a3c), snow = new THREE.Color(0x3a4a3c);
   for (let i = 0; i < 18; i++) {
     const a = (i / 18) * Math.PI * 2 + rnd() * 0.2;
-    const r = 135 + rnd() * 45, h = 35 + rnd() * 40, rad = 40 + rnd() * 30;
-    const g = new THREE.ConeGeometry(rad, h, 7, 3).toNonIndexed();
+    const r = 150 + rnd() * 40, h = 16 + rnd() * 22, rad = 55 + rnd() * 35;
+    const g = new THREE.ConeGeometry(rad, h, 14, 5);
     const pos = g.attributes.position;
     const col = new Float32Array(pos.count * 3);
     for (let v = 0; v < pos.count; v++) {
@@ -841,7 +1093,7 @@ function mountains() {
   }
   const g = mergeGeometries(geos);
   g.computeVertexNormals();
-  const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
+  const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true }));
   mesh.matrixAutoUpdate = false;
   return mesh;
 }

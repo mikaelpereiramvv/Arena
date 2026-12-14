@@ -123,3 +123,25 @@ export function boxUVs(geo, w, h, d, tile = 2, offset = 0) {
   }
   uv.needsUpdate = true;
 }
+
+// ---- mapa Floresta (versão realista): madeira envelhecida, pedra com limo, telhados em cores sóbrias ----
+// Usa as mesmas texturas PBR do jogo com tons naturais (sem a saturação do estilo cartoon).
+// Chamar depois de makeMaterials (usa a mesma pasta de texturas da qualidade escolhida).
+export function forestRealMaterials(M) {
+  if (M.realPlank) return M;
+  M.realPlank = pbr('wood', { normal: 1.2, color: 0xa89480, dust: 0x7a6a55, grime: { height: 0.9, amount: 0.35, variation: 1.6 } });
+  M.realPlank.roughness = 1;
+  M.realDarkWood = pbr('wood', { normal: 1.2, color: 0x6a5646, dust: 0x5a4a3a, grime: { height: 0.7, amount: 0.3, variation: 1.4 } });
+  M.realStone = pbr('bricks', { normal: 1.4, color: 0xa9a69c, dust: 0x9a968a, grime: { height: 1.6, amount: 0.45, variation: 1.6 } });
+  const roof = (hex) => {
+    const m = M.metal.clone();
+    m.color.setHex(hex); m.metalness = 0.25; m.roughness = 0.75;
+    m.map = null; m.aoMap = null;
+    m.userData.dust = new THREE.Color(0x777777);
+    addGrime(m, { height: 4.6, amount: 0.25, variation: 1.5 });
+    return m;
+  };
+  M.realRoofOrange = roof(0x9c4a30);
+  M.realRoofBlue = roof(0x35587e);
+  return M;
+}
