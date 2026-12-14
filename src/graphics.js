@@ -49,7 +49,9 @@ export class Graphics {
 
     if (P.bloom) {
       this.composer = new EffectComposer(r);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.renderPass = new RenderPass(this.scene, this.camera);
+      this.composer.addPass(this.renderPass);
+      this.loadAO();
       this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.22, 0.25, 0.98);
       this.composer.addPass(this.bloom);
       this.composer.addPass(new OutputPass());
@@ -135,6 +137,24 @@ export class Graphics {
     }, undefined, () => {});
   }
 
+  // oclusão de ambiente (sombra nos cantos e encostos) — só no gráfico Alto
+  async loadAO() {
+    try {
+      const { N8AOPass } = await import('../vendor/N8AO.js');
+      const w = innerWidth, h = innerHeight;
+      const ao = new N8AOPass(this.scene, this.camera, w, h);
+      ao.configuration.aoRadius = 1.6;
+      ao.configuration.distanceFalloff = 0.8;
+      ao.configuration.intensity = 2.2;
+      ao.configuration.halfRes = true;
+      ao.configuration.gammaCorrection = false;
+      ao.setQualityMode('Performance');
+      this.composer.passes[0] = ao;   // substitui o RenderPass (o N8AO já desenha a cena)
+      this.ao = ao;
+      this.resize();
+    } catch (e) { console.warn('AO indisponível', e); }
+  }
+
   resize() {
     const w = innerWidth, h = innerHeight;
     this.renderer.setSize(w, h, false);
@@ -144,6 +164,7 @@ export class Graphics {
       this.composer.setSize(w, h);
       this.composer.setPixelRatio(this.renderer.getPixelRatio());
       this.bloom.resolution.set(w / 2, h / 2);
+      this.ao?.setSize(w, h);
     }
   }
 

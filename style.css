@@ -157,3 +157,6 @@ body.debug #topbar { display: flex; }
 #crosshair.blocked::after { content: ""; position: absolute; left: -7px; top: -7px; width: 14px; height: 14px;
   background: linear-gradient(45deg, transparent 44%, #ff4d4d 44%, #ff4d4d 56%, transparent 56%), linear-gradient(-45deg, transparent 44%, #ff4d4d 44%, #ff4d4d 56%, transparent 56%); }
 #hud::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.35) 100%); }
+
+.mapsel { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 6px; font-size: 15px; color: #cfd6e4; }
+.mapsel select { flex: 1; padding: 9px 10px; border-radius: 8px; border: 1px solid #333a4b; background: #0f1218; color: #fff; font: inherit; font-size: 16px; }

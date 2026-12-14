@@ -1,7 +1,6 @@
 // Partida online 3x3 por rounds de eliminação.
 // Cada jogador manda o próprio estado; quem atira decide o acerto; quem
 // morre avisa todos; o host (mais antigo na sala) controla rounds e placar.
-import { SPAWNS } from './map.js';
 import { ROUNDS_TO_WIN, SEND_HZ, MAX_PER_TEAM } from './config.js';
 import { poseCode } from './remotes.js';
 
@@ -11,14 +10,15 @@ const BETWEEN = 4;
 const r2 = (v) => Math.round(v * 100) / 100;
 
 export class Match {
-  constructor({ net, player, rig, remotes, weapon, hud, ui }) {
-    Object.assign(this, { net, player, rig, remotes, weapon, hud, ui });
+  constructor({ net, player, rig, remotes, weapon, hud, ui, spawns, mapName }) {
+    Object.assign(this, { net, player, rig, remotes, weapon, hud, ui, spawns, mapName });
     this.state = 'lobby';
     this.roster = [];
     this.scores = { orange: 0, blue: 0 };
     this.round = 0;
     this.dead = new Set();
     this.quit = new Set();
+    this.mapReady = Promise.resolve();
     this.timer = 0;
     this.sendT = 0;
     this.shots = [];
@@ -67,13 +67,14 @@ export class Match {
       .filter((p) => p.team)
       .sort((a, b) => a.joined - b.joined)
       .map((p) => ({ id: p.id, name: p.name, team: p.team }));
-    this.net.sendAll('start', { roster });
+    this.net.sendAll('start', { roster, map: this.mapName() });
     this.net.sendAll('round', { n: 1, scores: { orange: 0, blue: 0 } });
   }
 
-  onStart({ roster }) {
+  async onStart({ roster, map }) {
     if (!roster.some((p) => p.id === this.net.me.id)) return; // não estou nessa partida
     this.roster = roster;
+    this.mapReady = map ? this.ui.setMap(map) : Promise.resolve();   // todos jogam no mapa escolhido pelo anfitrião
     this.myTeam = this.team(this.net.me.id);
     this.remotes.clear();
     this.remotes.myTeam = this.myTeam;
@@ -84,8 +85,9 @@ export class Match {
     this.ui.enterGame();
   }
 
-  onRound({ n, scores }) {
+  async onRound({ n, scores }) {
     if (!this.roster.length) return;
+    await this.mapReady;
     this.round = n;
     this.scores = scores;
     this.dead.clear();
@@ -93,7 +95,8 @@ export class Match {
     // spawn pela ordem dentro do time
     const mates = this.roster.filter((p) => p.team === this.myTeam);
     const idx = Math.max(0, mates.findIndex((p) => p.id === this.net.me.id));
-    const s = SPAWNS[this.myTeam][idx % 3];
+    const sp = this.spawns()[this.myTeam];
+    const s = sp[idx % sp.length];
     this.player.spawn(s[0], s[1], 0, s[2] || 0);
     this.player.dead = false;
     this.player.hp = 100;

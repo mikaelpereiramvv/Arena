@@ -30,7 +30,7 @@ export class CameraRig {
   }
 
   look(dx, dy, sens) {
-    const s = sens * (1 - this.aimT * 0.45);
+    const s = sens * (1 - this.aimT * 0.45) * (this.sensMul ?? 1);   // sensMul: atrito do auxílio de mira
     this.yaw -= dx * s;
     this.pitch -= dy * s;
     this.pitch = Math.max(-1.25, Math.min(1.25, this.pitch));

@@ -8,6 +8,12 @@ import { graffitiTexture, logoTexture, decalMesh, fontsReady } from './decals.js
 // Coberturas de 1 m (pula/agacha) e 2 m+ (cobertura total). Laranja ao sul (+z), Azul ao norte (-z).
 // Layout baseado no plano do revisor de arte.
 
+// alvos de treino (time azul): x, z, amplitude do patrulhamento (0 = parado), velocidade
+export const TARGET_SPOTS = [
+  [0, -8, 0, 0], [-6, -11, 3, 2.2], [6, -12, 0, 0], [-14, -7, 0, 0],
+  [15, -3.5, 3, 3.5], [0, -12, 4, 4], [-9, 1, 2.5, 3],
+];
+
 export const SPAWNS = {
   orange: [[-3, 18, 0.5], [0, 18.5, 0.5], [3, 18, 0.5]],
   blue: [[3, -18, 0.5], [0, -18.5, 0.5], [-3, -18, 0.5]],
@@ -412,7 +418,7 @@ export function buildMap(scene, _tex, aniso = 4, quality = 'high') {
     }
   });
 
-  return { colliders, meshes, materials: M };
+  return { colliders, meshes, materials: M, spawns: SPAWNS, targetSpots: TARGET_SPOTS, bounds: 20 };
 }
 
 function radialTex() {

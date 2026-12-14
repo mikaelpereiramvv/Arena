@@ -2,22 +2,11 @@ import * as THREE from 'three';
 import { Character } from './character.js';
 
 // Bonecos de treino do time azul. Alguns andam de um lado para o outro.
-const SPOTS = [
-  // x, z, amplitude do patrulhamento (0 = parado), velocidade
-  [0, -8, 0, 0],
-  [-6, -11, 3, 2.2],
-  [6, -12, 0, 0],
-  [-14, -7, 0, 0],
-  [15, -3.5, 3, 3.5],
-  [0, -12, 4, 4],
-  [-9, 1, 2.5, 3],
-];
-
 export class Targets {
-  constructor(scene) {
+  constructor(scene, spots) {
     this.list = [];
     this.hitMeshes = [];
-    SPOTS.forEach(([x, z, amp, spd], i) => {
+    spots.forEach(([x, z, amp, spd], i) => {
       const c = new Character('blue');
       c.root.position.set(x, 0, z);
       c.root.rotation.y = 0; // olhando para +z (lado laranja)
@@ -26,6 +15,16 @@ export class Targets {
       const t = { c, name: `Alvo ${i + 1}`, home: new THREE.Vector3(x, 0, z), amp, spd, t: Math.random() * 6, hp: 100, dead: 0, fall: 0 };
       c.root.traverse((o) => { if (o.isMesh) { o.userData.target = t; this.hitMeshes.push(o); } });
       this.list.push(t);
+    });
+  }
+
+  // troca de mapa: reposiciona os bonecos existentes
+  setSpots(spots) {
+    this.list.forEach((t, i) => {
+      const [x, z, amp, spd] = spots[i % spots.length];
+      t.home.set(x, 0, z); t.amp = amp; t.spd = spd; t.t = 0;
+      t.c.root.position.set(x, t.c.root.position.y, z);
+      t.c.root.visible = i < spots.length;
     });
   }
 

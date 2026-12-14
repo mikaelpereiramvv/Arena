@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Input, IS_TOUCH } from './input.js';
 import { makeTextures, setAnisotropy } from './textures.js';
-import { buildMap, SPAWNS } from './map.js';
+import { loadMap, MAPS, DEFAULT_MAP } from './maps.js';
 import { Player } from './player.js';
 import { Character, loadCharacterModel } from './character.js';
 import { CameraRig } from './camera.js';
@@ -17,6 +17,7 @@ import { LOCAL_MODE, MAX_PER_TEAM } from './config.js';
 import { Graphics, savedQuality, saveQuality } from './graphics.js';
 import { FX } from './fx.js';
 import { initAudio, play } from './audio.js';
+import { AimAssist, savedAssist, saveAssist } from './aimassist.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('game');
@@ -28,7 +29,9 @@ setAnisotropy(gfx.maxAniso);
 const fx = new FX(scene);
 
 const tex = makeTextures();
-const map = buildMap(scene, tex, gfx.maxAniso, gfx.quality);
+let mapName = (() => { try { return localStorage.getItem('arena_map') || DEFAULT_MAP; } catch { return DEFAULT_MAP; } })();
+if (!MAPS[mapName]) mapName = DEFAULT_MAP;
+let map = await loadMap(mapName, scene, tex, gfx);
 
 // ---------- jogador ----------
 const input = new Input(canvas);
@@ -40,7 +43,21 @@ const rig = new CameraRig(camera);
 rig.colliders = map.colliders;
 const weapon = new Weapon(scene, tex);
 weapon.fx = fx;
-const targets = new Targets(scene);
+const assist = new AimAssist(savedAssist(IS_TOUCH));
+weapon.assist = assist;
+const targets = new Targets(scene, map.targetSpots);
+
+// troca de mapa (menu de treino ou início de partida online)
+async function setMap(name) {
+  if (!MAPS[name] || name === map.name) return;
+  const next = await loadMap(name, scene, tex, gfx);
+  map.dispose();
+  map = next;
+  rig.colliders = map.colliders;
+  targets.setSpots(map.targetSpots);
+  try { localStorage.setItem('arena_map', name); } catch {}
+  const sel = document.getElementById('map-select'); if (sel) sel.value = name;
+}
 const hud = new Hud();
 
 // dano recebido: tela vermelha + som + tremor
@@ -72,7 +89,7 @@ function setTeamLook(team) {
 }
 
 function respawnTrain() {
-  const s = SPAWNS.orange[Math.floor(Math.random() * SPAWNS.orange.length)];
+  const s = map.spawns.orange[Math.floor(Math.random() * map.spawns.orange.length)];
   player.spawn(s[0], s[1], 0, s[2] || 0);
   player.dead = false; player.hp = 100;
   rig.yaw = 0; rig.pitch = -0.08;
@@ -85,6 +102,20 @@ weapon.onHit = ({ target, head, killed }) => {
   play(killed ? 'kill' : 'hit', { vol: head ? 1 : 0.8 });
   if (killed && mode === 'train') hud.kill(profile?.name || 'Você', target.name, head);
 };
+
+// ---------- seletor de mapa (treino e anfitrião da partida online) ----------
+{
+  const sel = document.getElementById('map-select');
+  for (const [k, v] of Object.entries(MAPS)) { const o = document.createElement('option'); o.value = k; o.textContent = v.label; sel.appendChild(o); }
+  sel.value = map.name;
+  sel.addEventListener('change', async () => { sel.disabled = true; await setMap(sel.value); sel.disabled = false; });
+  const as = document.getElementById('assist-select');
+  as.value = assist.level;
+  as.addEventListener('change', () => { assist.setLevel(as.value); saveAssist(as.value); });
+  const qs = document.getElementById('quality-select');
+  qs.value = savedQuality();
+  qs.addEventListener('change', () => { saveQuality(qs.value); location.reload(); });
+}
 
 // ---------- telas ----------
 const SCREENS = ['login', 'menu', 'lobby', 'pause'];
@@ -153,7 +184,10 @@ $('btn-online').addEventListener('click', async () => {
   net = new Net(profile);
   match = new Match({
     net, player, rig, remotes, weapon, hud,
+    spawns: () => map.spawns,
+    mapName: () => map.name,
     ui: {
+      setMap,
       enterGame() {
         mode = 'online';
         for (const t of targets.list) t.c.root.visible = false;
@@ -182,7 +216,7 @@ function renderLobby() {
   const peers = [...net.peers.values()];
   const host = net.peers.get(net.hostId());
   $('lobby-status').textContent = (LOCAL_MODE ? 'Modo teste (abas deste navegador) · ' : 'Online · ') +
-    `${peers.length} na sala · anfitrião: ${host ? host.name : '—'}`;
+    `${peers.length} na sala · anfitrião: ${host ? host.name : '—'}` + (net.isHost() ? ` · mapa: ${MAPS[map.name].label}` : '');
   for (const team of ['orange', 'blue']) {
     const ul = $('list-' + team);
     ul.innerHTML = '';
@@ -242,6 +276,14 @@ function tick(dt) {
   const online = mode === 'online' && match;
   const canMove = playing && !player.dead && (!online || match.canMove);
   const inp = canMove ? input : NO_INPUT;
+
+  // auxílio de mira (antes de girar a câmera: o atrito muda a sensibilidade)
+  if (canMove) {
+    const enemies = [];
+    if (online) { for (const r of remotes.map.values()) if (!r.dead && r.team !== match.myTeam && r.c.root.visible) enemies.push(r.c.root.position); }
+    else for (const t of targets.list) if (t.dead <= 0 && t.c.root.visible) enemies.push(t.c.root.position);
+    assist.update(dt, { rig, camera, enemies, solids: map.meshes, firing: input.fire, aiming: input.aim, moving: player.hSpeed() > 1 });
+  } else rig.sensMul = 1;
 
   if (playing) {
     rig.look(input.mouseDX, input.mouseDY, input.sensitivity);

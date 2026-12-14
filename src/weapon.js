@@ -135,6 +135,7 @@ export class Weapon {
     const up = new THREE.Vector3().crossVectors(right, _dir);
     _dir.addScaledVector(right, Math.cos(a) * r).addScaledVector(up, Math.sin(a) * r).normalize();
 
+    if (this.assist) this.assist.bend(camera.position, _dir);   // ímã do auxílio de mira
     const all = solids.concat(targets.hitMeshes);
     // começa na altura do personagem para não acertar coisas atrás dele
     const near = Math.max(0, _tmp.copy(rig.pivot).sub(camera.position).dot(_dir));

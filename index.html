@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="./style.css">
   <script src="./vendor/supabase.js"></script>
   <script type="importmap">
-    { "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/" } }
+    { "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/", "three/examples/jsm/": "./vendor/addons/", "postprocessing": "./vendor/postprocessing-stub.js" } }
   </script>
 </head>
 <body>
@@ -58,6 +58,9 @@
   <div id="menu" class="screen hidden">
     <div class="card">
       <h2>Olá, <span id="menu-name"></span></h2>
+      <label class="mapsel">Mapa <select id="map-select"></select></label>
+      <label class="mapsel">Auxílio de mira <select id="assist-select"><option value="off">Desligado</option><option value="normal">Normal</option><option value="strong">Forte</option></select></label>
+      <label class="mapsel">Gráficos <select id="quality-select"><option value="auto">Automático</option><option value="low">Baixo</option><option value="medium">Médio</option><option value="high">Alto</option></select></label>
       <button id="btn-online">Jogar online</button>
       <button id="btn-train" class="ghost">Treinar sozinho</button>
       <details class="help">
