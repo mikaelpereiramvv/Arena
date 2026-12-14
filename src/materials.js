@@ -101,6 +101,12 @@ export function makeMaterials(aniso = 4, quality = 'high') {
   M.sandbag.color.setHex(0xd8b878);
   M.sandbag.roughness = 1;
   M.lamp = new THREE.MeshStandardMaterial({ color: 0xfff1c8, emissive: 0xffd48a, emissiveIntensity: 3 });
+  // ---- mapa Floresta: criados só quando usados (o mapa da refinaria não baixa estas texturas) ----
+  const lazy = (k, make) => { let v; Object.defineProperty(M, k, { get: () => (v ??= make()), enumerable: false }); };
+  lazy('grass', () => pbr('grass', { rough: false, roughness: 1, normal: 0.7, color: 0xffffff, dust: 0x6f8a3a }));   // ambientCG Grass001
+  lazy('stone', () => pbr('bricks', { normal: 1.2, color: 0xc9c6bb, dust: 0x9a968a, grime: { height: 1.0, amount: 0.3, variation: 1.3 } }));
+  lazy('plank', () => pbr('wood', { normal: 1, color: 0xf0b070, dust: 0x8a6a45 }));
+  lazy('darkWood', () => pbr('wood', { normal: 1, color: 0x9a6a48, dust: 0x6a4a35 }));
   return M;
 }
 

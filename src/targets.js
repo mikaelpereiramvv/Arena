@@ -13,7 +13,8 @@ export class Targets {
       c.root.rotation.y = Math.PI;
       scene.add(c.root);
       const t = { c, name: `Alvo ${i + 1}`, home: new THREE.Vector3(x, 0, z), amp, spd, t: Math.random() * 6, hp: 100, dead: 0, fall: 0 };
-      c.root.traverse((o) => { if (o.isMesh) { o.userData.target = t; this.hitMeshes.push(o); } });
+      // bonecos de treino não projetam sombra (economiza muitos draw calls no celular)
+      c.root.traverse((o) => { if (o.isMesh) { o.userData.target = t; o.castShadow = false; this.hitMeshes.push(o); } });
       this.list.push(t);
     });
   }

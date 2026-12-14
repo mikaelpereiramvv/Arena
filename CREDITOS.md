@@ -9,3 +9,6 @@
 - Sons: Kenney (CC0), SFX Kit by Wyzowl (CC0); tiro e passos sintetizados no próprio jogo
 - Fontes: Teko e Rajdhani — SIL Open Font License
 - Revisões de jogabilidade e arte feitas com agentes do Claude
+- Mapa Floresta — árvores, arbustos, pedras e juncos: "Nature & Countryside Low Poly 3D Models" de Kayque Rotondo (https://github.com/kayquer/nature-countryside-low-poly-3d-models) — CC0
+- Mapa Floresta — barraca: Kenney (via @netforge/asset-library-files) — CC0
+- Mapa Floresta — textura de grama: ambientCG "Grass001" (via pmndrs/market-assets) — CC0

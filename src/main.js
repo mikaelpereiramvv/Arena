@@ -330,6 +330,11 @@ function tick(dt) {
   if ((frameN = (frameN + 1) % 4) === 0) aimBlocked = canMove && weapon.blocked(ctx);
   hud.update(dt, { player, weapon, blocked: aimBlocked, spread: weapon.bloom + player.hSpeed() * 0.0025 + (player.grounded ? 0 : 0.035) + (1 - rig.aimT) * 0.008 });
 
+  // sombra do sol acompanha o jogador (mapas grandes), em passos para não "tremer"
+  const sx = Math.round(player.pos.x / 4) * 4, sz = Math.round(player.pos.z / 4) * 4;
+  gfx.sun.target.position.set(sx, 0, sz);
+  gfx.sun.position.set(sx, 0, sz).addScaledVector(gfx.sunDir, 60);
+
   input.endFrame();
   gfx.render();
 }
