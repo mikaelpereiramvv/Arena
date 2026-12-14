@@ -37,8 +37,8 @@ export class Graphics {
     r.setPixelRatio(Math.min(devicePixelRatio, P.dpr));
     r.shadowMap.enabled = P.shadows;
     r.shadowMap.type = P.soft ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
-    r.toneMapping = THREE.AgXToneMapping;
-    r.toneMappingExposure = 1.05;
+    r.toneMapping = THREE.ACESFilmicToneMapping;   // mais saturado/contrastado (estilo cartoon)
+    r.toneMappingExposure = 1.15;
     r.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();

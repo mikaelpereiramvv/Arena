@@ -1,6 +1,6 @@
 // Service worker: guarda o jogo para abrir rápido e funcionar offline.
 // Ao publicar uma versão nova, aumente o número abaixo.
-const VERSION = 'arena-v5';
+const VERSION = 'arena-v6';
 const CORE = [
   './', './index.html', './style.css', './manifest.webmanifest',
   './vendor/three.module.min.js',
@@ -8,7 +8,7 @@ const CORE = [
   './src/character.js', './src/camera.js', './src/weapon.js', './src/targets.js',
   './src/hud.js', './src/textures.js', './src/auth.js',
   './src/config.js', './src/net.js', './src/match.js', './src/remotes.js', './vendor/supabase.js',
-  './src/graphics.js', './src/fx.js', './src/audio.js', './src/materials.js', './src/character-box.js',
+  './src/decals.js', './src/graphics.js', './src/fx.js', './src/audio.js', './src/materials.js', './src/character-box.js',
   './assets/models/soldier.glb',
   './icons/icon-192.png', './icons/icon-512.png',
   './assets/fx/muzzle.png', './assets/ui/logo.png', './assets/ui/menu-bg.jpg',

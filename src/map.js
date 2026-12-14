@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeMaterials, boxUVs } from './materials.js';
+import { graffitiTexture, logoTexture, decalMesh, fontsReady } from './decals.js';
 
 // "Pátio da Refinaria": pátio de serviço abandonado, 40x40 m jogáveis.
 // Simetria por rotação de 180° (cada peça em (x,z) tem gêmea em (-x,-z)).
@@ -46,6 +47,8 @@ export function buildMap(scene, _tex, aniso = 4, quality = 'high') {
     if (opts.solid !== false) collide(x, y, z, w, h, d);
   }
   const contact = (x, z, w, d, a = 0.55) => shadowSpots.push([x, z, w, d, a]);
+  const decals = [];           // logos e grafites (desenhados depois que as fontes carregam)
+  let logoN = 0;
 
   // ---------- peças de cenário ----------
   function crate(x, z, size = 1, y = 0) {
@@ -74,9 +77,20 @@ export function buildMap(scene, _tex, aniso = 4, quality = 'high') {
   }
 
   // contêiner de 2,6 m: chapa pintada + nervuras + porta com trancas numa ponta
-  function container(x, y, z, w, d, mat) {
+  function container(x, y, z, w, d, mat, { solid = true, logo = true, ry = 0 } = {}) {
     const h = 2.6;
-    block(x, y, z, w, h, d, mat, 2);
+    block(x, y, z, w, h, d, mat, 2, solid ? {} : { solid: false });
+    // logo da empresa nas duas laterais compridas
+    if (logo) {
+      const i = logoN++;
+      const code = ['NCX', 'ORL', 'PTZ', 'ZAP', 'TUC', 'MRJ'][i % 6] + ' ' + (4100 + i * 37) + ' ' + (i % 9);
+      const along = Math.max(w, d), lw = Math.min(along * 0.72, 4.6), lh = lw * 0.375;
+      for (const side of [-1, 1]) {
+        if (w > d) decals.push({ kind: 'logo', i, code, w: lw, h: lh, x, y: y + h * 0.55, z: z + side * (d / 2 + 0.075), ry: side > 0 ? 0 : Math.PI });
+        else decals.push({ kind: 'logo', i, code, w: lw, h: lh, x: x + side * (w / 2 + 0.075), y: y + h * 0.55, z, ry: side > 0 ? Math.PI / 2 : -Math.PI / 2 });
+      }
+    }
+    void ry;
     const long = Math.max(w, d), alongX = w > d;
     // nervuras verticais (relevo de chapa corrugada)
     const n = Math.floor(long / 0.6);
@@ -202,6 +216,79 @@ export function buildMap(scene, _tex, aniso = 4, quality = 'high') {
     put(new THREE.BoxGeometry(0.4, 0.08, 0.25), M.lamp, { x: x - Math.sign(x) * 0.65, y: 5.93, z, solid: false, cast: false });
   }
 
+  // caminhonete abandonada (cobertura grande); alongZ = comprida no eixo Z
+  function pickup(cx, cz, alongZ, flip, paint) {
+    const L = 4.8, W = 1.9, f = flip ? -1 : 1;
+    const P = (along, side, y) => alongZ ? { x: cx + side, y, z: cz + along * f } : { x: cx + along * f, y, z: cz + side };
+    const B = (along, side, y, l, w, h, mat, solid = true) => {
+      const g = alongZ ? new THREE.BoxGeometry(w, h, l) : new THREE.BoxGeometry(l, h, w);
+      alongZ ? boxUVs(g, w, h, l, 2) : boxUVs(g, l, h, w, 2);
+      put(g, mat, { ...P(along, side, y + h / 2), solid });
+    };
+    B(0, 0, 0.35, L, W, 0.6, paint);                 // carroceria baixa
+    B(0.75, 0, 0.95, 1.9, W - 0.05, 0.75, paint);     // cabine
+    B(1.45, 0, 1.1, 0.06, W - 0.25, 0.5, M.glass, false);   // para-brisa
+    for (const sd of [-1, 1]) B(0.75, sd * (W / 2 - 0.01), 1.15, 1.4, 0.04, 0.45, M.glass, false); // janelas
+    for (const sd of [-1, 1]) B(-1.3, sd * (W / 2 - 0.06), 0.95, 2.1, 0.12, 0.4, paint);           // laterais da caçamba
+    B(-2.35, 0, 0.95, 0.12, W, 0.4, paint);           // tampa traseira
+    B(2.42, 0, 0.45, 0.08, W - 0.2, 0.3, M.darkMetal, false); // para-choque
+    for (const sd of [-1, 1]) for (const al of [-1.55, 1.5]) {   // rodas (uma meio murcha)
+      const g = new THREE.CylinderGeometry(0.38, 0.38, 0.3, 14);
+      const pos = P(al, sd * (W / 2 - 0.05), 0.36);
+      put(g, M.tire, { ...pos, ...(alongZ ? { rz: Math.PI / 2 } : { rx: Math.PI / 2 }), solid: false });
+    }
+    const c = P(0, 0, 0);
+    alongZ ? collide(c.x, 0, c.z, W, 0.95, L) : collide(c.x, 0, c.z, L, 0.95, W);
+    const cab = P(0.75, 0, 0);
+    alongZ ? collide(cab.x, 0.95, cab.z, W, 0.75, 1.9) : collide(cab.x, 0.95, cab.z, 1.9, 0.75, W);
+    alongZ ? contact(cx, cz, W + 0.6, L + 0.6, 0.6) : contact(cx, cz, L + 0.6, W + 0.6, 0.6);
+  }
+
+  // empilhadeira amarela (cobertura média)
+  function forklift(cx, cz, flip) {
+    const f = flip ? -1 : 1;
+    const B = (x, y, z, w, h, d, mat, solid = true) => {
+      const g = new THREE.BoxGeometry(w, h, d); boxUVs(g, w, h, d, 1);
+      put(g, mat, { x: cx + x * f, y: y + h / 2, z: cz + z * f, solid });
+    };
+    B(0, 0.25, 0, 1.2, 0.9, 2.0, M.yellow);                    // corpo
+    B(0, 0.25, 1.05, 1.2, 1.0, 0.35, M.black);                  // contrapeso
+    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) B(sx * 0.55, 1.15, sz * 0.75 - 0.1, 0.08, 1.1, 0.08, M.black, false); // gaiola
+    B(0, 2.25, -0.1, 1.2, 0.08, 1.6, M.black, false);           // teto
+    B(0, 1.15, 0.2, 0.6, 0.15, 0.5, M.black, false);            // banco
+    for (const sx of [-1, 1]) B(sx * 0.45, 0, -1.15, 0.12, 2.5, 0.12, M.darkMetal, false);   // torre
+    for (const sx of [-1, 1]) B(sx * 0.3, 0.05, -1.75, 0.15, 0.06, 1.1, M.darkMetal, false); // garfos
+    B(0, 0.12, -1.75, 1.1, 0.12, 1.1, M.wood, false);           // palete nos garfos
+    for (const sx of [-1, 1]) for (const sz of [-0.65, 0.65]) {
+      const g = new THREE.CylinderGeometry(0.28, 0.28, 0.25, 12);
+      put(g, M.tire, { x: cx + sx * 0.62 * f, y: 0.28, z: cz + sz * f, rz: Math.PI / 2, solid: false });
+    }
+    collide(cx, 0, cz - 0.15 * f, 1.3, 1.25, 2.6);
+    contact(cx, cz, 1.8, 3.2, 0.55);
+  }
+
+  // pilhas de contêineres FORA dos muros: dão cor e "vida" ao horizonte (sem colisão)
+  const PALETTE = [M.containerRust, M.containerBlue, M.containerGreen, M.containerTeal, M.containerPurple, M.containerYellow, M.containerPink];
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  function outerStacks(s) {
+    const rows = [[-17, 25.5], [-10, 25.5], [-3, 25.5], [4, 25.5], [11, 25.5], [18, 25.5]];
+    for (const [x, z] of rows) {
+      const n = 1 + Math.floor(rnd() * 3);
+      for (let k = 0; k < n; k++) {
+        const ox = (rnd() - 0.5) * 0.8;
+        container(x * s + ox, k * 2.6, z * s, 6, 2.5, PALETTE[Math.floor(rnd() * PALETTE.length)], { solid: false, logo: k === n - 1 || rnd() < 0.4 });
+      }
+    }
+    for (const z of [-12, -4, 6, 14]) {
+      const n = 1 + Math.floor(rnd() * 3);
+      for (let k = 0; k < n; k++) container(25.5 * s, k * 2.6, z * s, 2.5, 6, PALETTE[Math.floor(rnd() * PALETTE.length)], { solid: false, logo: k === n - 1 });
+    }
+  }
+
+  // grafites com os nomes (cada um num estilo)
+  const graffiti = (text, style, w, h, x, y, z, ry) => decals.push({ kind: 'graffiti', text, style, w, h, x, y, z, ry });
+
   // ---------- montagem: meia arena + espelho ----------
   // chão e muros
   block(0, -1, 0, 44, 1, 44, M.floor, 4, { cast: false });
@@ -257,8 +344,22 @@ export function buildMap(scene, _tex, aniso = 4, quality = 'high') {
     contact(X(4), 0, 2.4, 1.4, 0.5);
     // poste
     lamp(X(18), Z(18));
+    // veículos abandonados
+    forklift(X(5.5), Z(7.5), s < 0);
+    pickup(X(-17.3), Z(9), true, s < 0, s > 0 ? M.containerTeal : M.containerPink);
+    outerStacks(s);
     void team;
   }
+
+  // nomes grafitados: um grande em cada muro + uma versão menor no lado oposto
+  graffiti('MIKAEL', 'wild', 6.4, 2.5, 10, 2.0, 19.98, Math.PI);
+  graffiti('ERICK', 'bubble', 5.6, 2.2, -10, 2.0, -19.98, 0);
+  graffiti('DANIEL', 'tag', 5.6, 2.2, 19.98, 2.1, -1, -Math.PI / 2);
+  graffiti('DAVI', 'stencil', 4.8, 1.9, -19.98, 2.1, 1, Math.PI / 2);
+  graffiti('ERICK', 'tag', 2.8, 1.1, -10.12, 1.9, 6, -Math.PI / 2);       // galpão laranja (lado de fora)
+  graffiti('MIKAEL', 'bubble', 2.8, 1.1, 10.12, 1.9, -6, Math.PI / 2);   // galpão azul
+  graffiti('DAVI', 'wild', 3.2, 1.25, -10, 2.0, 19.98, Math.PI);
+  graffiti('DANIEL', 'stencil', 3.2, 1.25, 10, 2.0, -19.98, 0);
 
   // ---------- junta tudo por material (poucos draw calls) ----------
   const meshes = [];
@@ -287,6 +388,29 @@ export function buildMap(scene, _tex, aniso = 4, quality = 'high') {
   scene.add(floorPaint());
   // silhuetas da refinaria no horizonte (1 draw call)
   scene.add(skyline());
+
+  // logos e grafites: desenhados quando as fontes do jogo terminam de carregar
+  // logos iguais viram uma malha só (6 empresas = 6 draw calls)
+  fontsReady().then(() => {
+    const groups = new Map();
+    for (const d of decals) {
+      const key = d.kind === 'logo' ? 'logo' + (d.i % 6) : 'g' + d.text + d.style;
+      if (!groups.has(key)) groups.set(key, { d, list: [] });
+      groups.get(key).list.push(d);
+    }
+    for (const { d, list } of groups.values()) {
+      const tex = d.kind === 'logo' ? logoTexture(d.i % 6, ['NCX', 'ORL', 'PTZ', 'ZAP', 'TUC', 'MRJ'][d.i % 6] + ' ' + (4100 + (d.i % 6) * 37) + ' 7') : graffitiTexture(d.style, d.text);
+      const geos = list.map((e) => {
+        const g = new THREE.PlaneGeometry(e.w, e.h);
+        g.rotateY(e.ry); g.translate(e.x, e.y, e.z);
+        return g;
+      });
+      const mesh = decalMesh(tex, 1, 1, 0, 0, 0, 0, d.kind === 'logo' ? 0.9 : 0.95);
+      mesh.geometry.dispose();
+      mesh.geometry = mergeGeometries(geos);
+      scene.add(mesh);
+    }
+  });
 
   return { colliders, meshes, materials: M };
 }

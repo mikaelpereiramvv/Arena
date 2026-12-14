@@ -58,34 +58,47 @@ export function makeMaterials(aniso = 4, quality = 'high') {
   P = quality === 'high' ? './assets/textures/pbr/' : './assets/textures/pbr/512/';
   // cores calibradas: concreto/reboco ~sRGB 110–150, nada acima de ~200
   const M = {
-    floor: pbr('floor', { orm: true, normal: 0.9, color: 0xc9c1b4, dust: 0x9b958a, grime: { height: 0.01, amount: 0, variation: 1.4 } }),
-    bricks: pbr('bricks', { normal: 1.1, color: 0xcbbfa8, dust: 0xa89c88, grime: { height: 1.3, amount: 0.35 } }),
-    concrete: pbr('concrete', { normal: 0.9, color: 0xc4bdb0, dust: 0xb0aaa0, grime: { height: 0.9, amount: 0.3 } }),
-    wood: pbr('wood', { normal: 1, color: 0xb89470, dust: 0x8a6a45 }),
+    floor: pbr('floor', { orm: true, normal: 0.8, color: 0xe2dccf, dust: 0x9b958a, grime: { height: 0.01, amount: 0, variation: 1.4 } }),
+    bricks: pbr('bricks', { normal: 1.0, color: 0xffd2b0, dust: 0xa89c88, grime: { height: 1.3, amount: 0.35 } }),
+    concrete: pbr('concrete', { normal: 0.8, color: 0xe6e0d4, dust: 0xb0aaa0, grime: { height: 0.9, amount: 0.3 } }),
+    wood: pbr('wood', { normal: 1, color: 0xe0a86a, dust: 0x8a6a45 }),
     metal: pbr('metal', { orm: true, normal: 1, color: 0x8d959e, metalness: 1, dust: 0x777777 }),
-    sand: pbr('sand', { normal: 1, color: 0xd6c3a4, dust: 0xd0b890, grime: { height: 0.01, amount: 0, variation: 1.6 } }),
+    sand: pbr('sand', { normal: 1, color: 0xf2d3a0, dust: 0xd0b890, grime: { height: 0.01, amount: 0, variation: 1.6 } }),
     dirt: pbr('dirt', { rough: false, normal: 1, roughness: 0.95, dust: 0xa08060 }),
   };
   // metal pintado — mesma textura de chapa, cores diferentes, com sujeira na base
   const painted = (hex, rough = 0.8, metal = 0.12) => {
     const m = M.metal.clone();
     m.color.setHex(hex); m.metalness = metal; m.roughness = rough;
+    m.map = null;            // cor pura e viva (o relevo da chapa continua no normalMap)
+    m.aoMap = null;
     m.userData.dust = new THREE.Color(0x777777);
     addGrime(m, { height: 0.8, amount: 0.3 });
     return m;
   };
-  M.yellow = painted(0xc8961e);
-  M.containerRust = painted(0xa8582f);
-  M.containerBlue = painted(0x3b6a92);
-  M.containerGreen = painted(0x4d5f45);
-  M.shed = painted(0x8a978e, 0.75, 0.15);
-  M.darkMetal = painted(0x4a5058, 0.65, 0.35);
-  M.barrelRed = painted(0x8a2e22, 0.75, 0.4);
-  M.barrelBlue = painted(0x2a4a6e, 0.75, 0.4);
-  M.tank = painted(0xb8b3a8, 0.7, 0.4);
+  // paleta "vibrante cartoon": cores fortes sobre base clara
+  M.yellow = painted(0xffc81e);
+  M.containerRust = painted(0xff5a3c);     // vermelho-laranja
+  M.containerBlue = painted(0x3d9cff);
+  M.containerGreen = painted(0x5fd16a);
+  M.containerTeal = painted(0x2ad1c4);
+  M.containerPurple = painted(0xa070ff);
+  M.containerYellow = painted(0xffd23a);
+  M.containerPink = painted(0xff6fa8);
+  M.shed = painted(0x56c7b8, 0.7, 0.1);
+  M.darkMetal = painted(0x55606e, 0.6, 0.3);
+  M.barrelRed = painted(0xff4a3a, 0.6, 0.2);
+  M.barrelBlue = painted(0x3d8bff, 0.6, 0.2);
+  M.barrelYellow = painted(0xffc81e, 0.6, 0.2);
+  M.tank = painted(0xff6a4a, 0.6, 0.2);
+  M.tankWhite = painted(0xf4f1e8, 0.6, 0.1);
+  M.white = painted(0xf4f1e8, 0.6, 0.1);
+  M.black = painted(0x2a2e35, 0.5, 0.2);
+  M.glass = new THREE.MeshStandardMaterial({ color: 0x9fd8ff, roughness: 0.1, metalness: 0.6, envMapIntensity: 1.5 });
+  M.tire = new THREE.MeshStandardMaterial({ color: 0x1d1f23, roughness: 0.9 });
   // saco de areia: textura de areia, mais escura e áspera
   M.sandbag = M.sand.clone();
-  M.sandbag.color.setHex(0xa8946c);
+  M.sandbag.color.setHex(0xd8b878);
   M.sandbag.roughness = 1;
   M.lamp = new THREE.MeshStandardMaterial({ color: 0xfff1c8, emissive: 0xffd48a, emissiveIntensity: 3 });
   return M;
